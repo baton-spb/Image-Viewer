@@ -5,6 +5,24 @@ All notable changes to **Image-Viewer** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-20
+
+### Added
+- **In-App Auto-Updater:** Automatic and on-demand GitHub Releases update checking with native WinHTTP / curl streaming downloads, SHA-256 checksum verification, and atomic in-place updates.
+- **Collapsible Searchable Settings (`S`):** Instant search bar with automatic section expansion and clear explanations for every option (including GPU sampling modes and Windows associations).
+- **Customizable Resizable Inspector (`I`):** Drag the left edge to resize, collapse/restore cleanly, toggle individual cards, enable Compact mode, and view GPS, SHA-256, and live tonal telemetry.
+- **Studio Eyedropper (`K`) & Expanded Interactive Histogram:** 9×9 pixel magnifier loupe with two-row `#HEX` + `(X, Y)` readout, color pinning, 1×1 / 3×3 / 5×5 averaging, one-click HEX/RGB/HSL/CMYK copy, color history, and Lin/Log histogram with hover scrub & range selection.
+- **Live GPU Color Grading (`A`) & Split Before/After Compare (`M`):** Real-time Exposure, Contrast, Saturation, Temperature, and Sharpness adjustments with per-draw dynamic GPU uniform buffers for instant Before/After and Two-Files split comparisons.
+- **Screenshot Annotations & Live Opaque Privacy Blur (`D`):** Draw arrows, rectangles, highlights, freehand strokes, and real-time pixel-mosaic censoring with S/M/L stroke weights, Undo/Redo, Clear All, clipboard copy, and PNG export.
+- **Multi-Step Undo & Redo (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`):** Full edit history across rotations, flips, color grading (with slider drag coalescing), and annotations with floating toolbar and drawer controls.
+- **Folder Grid Gallery (`G`), Slideshow (`F5`), Resize & Compress (`Ctrl+Shift+S`), Clipboard Paste (`Ctrl+V`) & Close (`Ctrl+W`), Always-on-Top (`Ctrl+T`), Recent Files, Animated GIF/WebP Frame Controls, Live Folder Watcher, and Extended Formats (`TGA`, `HDR`, `PNM`, Camera RAW embedded JPEG previews).**
+- **Expanded Security & Test Suite:** 35 unit and security tests covering path-traversal/reserved-name filename sanitization, image-bomb guards, dynamic GPU uniform alignment, Undo/Redo history, updater SHA-256 verification, and corrupt-file resilience.
+
+### Improved & Fixed
+- **Neo Glass UI & Icon Polish:** Larger, sharper vector icons across the toolbar and inspector header, smooth micro-animations (filmstrip hover lift with active accent indicator, directional edge navigation arrows, Color Grading drawer slide-in, transient floating zoom HUD pill, smooth Gaussian logo bloom, and progress-bar toasts), and zero idle CPU/GPU usage.
+- **Clean Windows "Open with" Naming:** Fixed UTF-8 PE VersionInfo mojibake and registered clean `FriendlyAppName` (`Image-Viewer`) in Windows HKCU associations.
+- **Updated GitHub README Logo:** Switched README hero icon to high-contrast `logo-github.jpg` for crisp visibility on both Dark and Light GitHub themes.
+
 ## [1.0.2] - 2026-12-20
 
 ### Added & Improved

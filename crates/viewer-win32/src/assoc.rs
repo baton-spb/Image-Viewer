@@ -3,13 +3,15 @@ use std::path::Path;
 use crate::shell::Win32Error;
 
 pub const ASSOCIATED_EXTENSIONS: &[&str] = &[
-    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".svg",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".ico", ".svg", ".tga",
+    ".hdr", ".dng", ".cr2", ".nef", ".arw",
 ];
 
 const PROG_ID: &str = "ImageViewer.Image";
+const APP_EXE_NAME: &str = "Image-Viewer.exe";
 
 /// Registers per-user Windows file associations (`HKCU\Software\Classes`) without requiring
-/// administrator elevation, so the app appears in Windows "Open with" & Default Apps.
+/// administrator elevation, so the app appears cleanly as "Image-Viewer" in Windows "Open with".
 #[cfg(windows)]
 pub fn register_file_associations(exe_path: &Path) -> Result<(), Win32Error> {
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
@@ -17,7 +19,17 @@ pub fn register_file_associations(exe_path: &Path) -> Result<(), Win32Error> {
     let exe_str = exe_path.display().to_string();
     let command = format!("\"{exe_str}\" \"%1\"");
 
-    set_hkcu_reg_sz(&format!("Software\\Classes\\{PROG_ID}"), None, "Image-Viewer Image")?;
+    set_hkcu_reg_sz(&format!("Software\\Classes\\{PROG_ID}"), None, "Image-Viewer")?;
+    set_hkcu_reg_sz(
+        &format!("Software\\Classes\\{PROG_ID}"),
+        Some("FriendlyTypeName"),
+        "Image-Viewer",
+    )?;
+    set_hkcu_reg_sz(
+        &format!("Software\\Classes\\{PROG_ID}\\Application"),
+        Some("ApplicationName"),
+        "Image-Viewer",
+    )?;
     set_hkcu_reg_sz(
         &format!("Software\\Classes\\{PROG_ID}\\DefaultIcon"),
         None,
@@ -25,6 +37,23 @@ pub fn register_file_associations(exe_path: &Path) -> Result<(), Win32Error> {
     )?;
     set_hkcu_reg_sz(
         &format!("Software\\Classes\\{PROG_ID}\\shell\\open\\command"),
+        None,
+        &command,
+    )?;
+
+    // Also set clean FriendlyAppName under Applications\Image-Viewer.exe for Windows "Open with"
+    set_hkcu_reg_sz(
+        &format!("Software\\Classes\\Applications\\{APP_EXE_NAME}"),
+        Some("FriendlyAppName"),
+        "Image-Viewer",
+    )?;
+    set_hkcu_reg_sz(
+        &format!("Software\\Classes\\Applications\\{APP_EXE_NAME}\\DefaultIcon"),
+        None,
+        &format!("\"{exe_str}\",0"),
+    )?;
+    set_hkcu_reg_sz(
+        &format!("Software\\Classes\\Applications\\{APP_EXE_NAME}\\shell\\open\\command"),
         None,
         &command,
     )?;

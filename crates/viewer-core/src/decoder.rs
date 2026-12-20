@@ -8,11 +8,14 @@ use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use rayon::prelude::*;
+use sha2::{Digest, Sha256};
 
 use crate::color::{ColorProfileInfo, convert_icc_to_srgb_in_place};
 use crate::error::{CoreError, CoreResult};
 use crate::exif::{ExifMetadata, parse_exif_from_bytes};
+use crate::raw_preview::extract_embedded_jpeg_preview;
 use crate::scanner::ImageFormatKind;
+use crate::security::validate_rgba_dimensions;
 
 /// Maximum pixel dimension allowed per axis before rejecting corrupt/bomb files.
 pub const MAX_SAFE_DIMENSION: u32 = 32_768;
@@ -24,7 +27,7 @@ pub const PROGRESSIVE_PREVIEW_MAX_EDGE: u32 = 1600;
 pub const THUMBNAIL_MAX_WIDTH: u32 = 176;
 pub const THUMBNAIL_MAX_HEIGHT: u32 = 112;
 
-/// Normalized 256-bin RGB + Rec.709 Luminance histogram.
+/// Normalized 256-bin RGB + Rec.709 Luminance histogram and tone analytics.
 #[derive(Debug, Clone)]
 pub struct HistogramData {
     pub red: [f32; 256],
@@ -32,6 +35,32 @@ pub struct HistogramData {
     pub blue: [f32; 256],
     pub luma: [f32; 256],
     pub mean_luma: f32,
+    /// Fraction of opaque pixels in shadows (`luma < 64`), 0.0..=1.0.
+    pub shadows_pct: f32,
+    /// Fraction of opaque pixels in midtones (`64..=191`), 0.0..=1.0.
+    pub midtones_pct: f32,
+    /// Fraction of opaque pixels in highlights (`luma > 191`), 0.0..=1.0.
+    pub highlights_pct: f32,
+    /// Normalized RMS luminance contrast, 0.0..=1.0.
+    pub contrast_rms: f32,
+    /// Mean HSV saturation across opaque pixels, 0.0..=1.0.
+    pub mean_saturation: f32,
+    /// Fraction of sampled pixels that are non-opaque (`alpha < 250`), 0.0..=1.0.
+    pub transparent_pct: f32,
+    /// Fraction of opaque pixels clipped at pure black (`luma == 0`), 0.0..=1.0.
+    pub clipped_shadows_pct: f32,
+    /// Fraction of opaque pixels clipped at pure white (`luma == 255`), 0.0..=1.0.
+    pub clipped_highlights_pct: f32,
+    /// Exact probability density of luminance bins (`0..255`), summing to ~1.0 for interactive range queries.
+    pub luma_pdf: [f32; 256],
+    /// Mean Red, Green, Blue channel levels (`0.0..=255.0`) across opaque pixels.
+    pub mean_rgb: [f32; 3],
+    /// 50th-percentile (median) luminance level (`0..=255`).
+    pub median_luma: u8,
+    /// 5th-percentile luminance level (`0..=255`) for dynamic range measurement.
+    pub p05_luma: u8,
+    /// 95th-percentile luminance level (`0..=255`) for dynamic range measurement.
+    pub p95_luma: u8,
 }
 
 impl Default for HistogramData {
@@ -42,8 +71,43 @@ impl Default for HistogramData {
             blue: [0.0; 256],
             luma: [0.0; 256],
             mean_luma: 0.5,
+            shadows_pct: 0.0,
+            midtones_pct: 1.0,
+            highlights_pct: 0.0,
+            contrast_rms: 0.0,
+            mean_saturation: 0.0,
+            transparent_pct: 0.0,
+            clipped_shadows_pct: 0.0,
+            clipped_highlights_pct: 0.0,
+            luma_pdf: [0.0; 256],
+            mean_rgb: [128.0, 128.0, 128.0],
+            median_luma: 128,
+            p05_luma: 0,
+            p95_luma: 255,
         }
     }
+}
+
+impl HistogramData {
+    /// Returns the percentage (`0.0..=100.0`) of opaque pixels whose luminance falls within `lo..=hi`.
+    pub fn range_percentage(&self, lo: u8, hi: u8) -> f32 {
+        let a = usize::from(lo.min(hi));
+        let b = usize::from(lo.max(hi));
+        let sum: f32 = self.luma_pdf[a..=b].iter().sum();
+        (sum * 100.0).clamp(0.0, 100.0)
+    }
+
+    /// Returns the cumulative percentage (`0.0..=100.0`) of opaque pixels at or below `level`.
+    pub fn cumulative_percentage(&self, level: u8) -> f32 {
+        self.range_percentage(0, level)
+    }
+}
+
+/// Extracted dominant color entry with its approximate area share (0.0..=100.0%).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DominantColor {
+    pub rgb: [u8; 3],
+    pub share_pct: f32,
 }
 
 /// Dominant ambient colors extracted from the image for Neo Glass canvas lighting.
@@ -98,10 +162,14 @@ pub struct DecodedImage {
     pub has_alpha: bool,
     /// Human-readable source pixel format & bit depth (e.g. "RGBA 8-bit", "RGB 16-bit", "Vector SVG").
     pub pixel_format: String,
-    /// Up to 5 visually distinct dominant RGB colors sampled from the image.
-    pub dominant_colors: Vec<[u8; 3]>,
+    /// Up to 6 visually distinct dominant RGB colors sampled from the image with area shares.
+    pub dominant_colors: Vec<DominantColor>,
     /// File last-modified Unix timestamp in seconds (if available on disk).
     pub modified_unix_secs: Option<u64>,
+    /// File creation Unix timestamp in seconds (if available on disk).
+    pub created_unix_secs: Option<u64>,
+    /// Lowercase SHA-256 hex digest of the file bytes (computed in memory for files <= 64 MB).
+    pub sha256_hex: Option<String>,
 }
 
 impl DecodedImage {
@@ -137,11 +205,11 @@ pub struct PixelAnalysis {
     pub histogram: HistogramData,
     pub ambient: AmbientPalette,
     pub has_alpha: bool,
-    pub dominant_colors: Vec<[u8; 3]>,
+    pub dominant_colors: Vec<DominantColor>,
 }
 
-/// Computes an RGB + Rec.709 Luminance histogram, ambient palette, transparency flag,
-/// and up to 5 distinct dominant colors from RGBA8 pixels in one strided pass.
+/// Computes an RGB + Rec.709 Luminance histogram, tone/contrast/saturation/alpha metrics,
+/// ambient palette, and up to 6 distinct dominant colors from RGBA8 pixels in one strided pass.
 pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
     let total_pixels = (width as usize).saturating_mul(height as usize);
     if total_pixels == 0 || rgba.len() < total_pixels * 4 {
@@ -164,6 +232,18 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
         std::collections::HashMap::with_capacity(256);
 
     let mut luma_sum = 0.0f64;
+    let mut luma_sq_sum = 0.0f64;
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    let mut sat_sum = 0.0f64;
+    let mut shadows_n = 0u64;
+    let mut midtones_n = 0u64;
+    let mut highlights_n = 0u64;
+    let mut clipped_dark_n = 0u64;
+    let mut clipped_bright_n = 0u64;
+    let mut transparent_n = 0u64;
+    let mut total_visited = 0u64;
     let mut sampled = 0u64;
     let mut has_alpha = false;
 
@@ -183,9 +263,11 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
         let g = rgba[base + 1];
         let b = rgba[base + 2];
         let a = rgba[base + 3];
+        total_visited += 1;
 
         if a < 250 {
             has_alpha = true;
+            transparent_n += 1;
         }
 
         if a > 16 {
@@ -195,7 +277,24 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
             g_bins[usize::from(g)] += 1;
             b_bins[usize::from(b)] += 1;
             l_bins[l] += 1;
-            luma_sum += l as f64 / 255.0;
+            r_sum += u64::from(r);
+            g_sum += u64::from(g);
+            b_sum += u64::from(b);
+            let lf = l as f64 / 255.0;
+            luma_sum += lf;
+            luma_sq_sum += lf * lf;
+            if l < 64 {
+                shadows_n += 1;
+            } else if l <= 191 {
+                midtones_n += 1;
+            } else {
+                highlights_n += 1;
+            }
+            if l <= 2 {
+                clipped_dark_n += 1;
+            } else if l >= 253 {
+                clipped_bright_n += 1;
+            }
             sampled += 1;
 
             let key = ((u16::from(r >> 4)) << 8) | ((u16::from(g >> 4)) << 4) | u16::from(b >> 4);
@@ -227,6 +326,7 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
             } else {
                 0.0
             };
+            sat_sum += sat;
             let weight = sat * sat * (0.3 + max_c);
             vivid_acc[0] += rf * weight;
             vivid_acc[1] += gf * weight;
@@ -244,12 +344,87 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
         .unwrap_or(1)
         .max(1) as f32;
 
-    let mut hist = HistogramData {
-        mean_luma: if sampled > 0 {
-            (luma_sum / sampled as f64) as f32
+    let (mean_luma, contrast_rms, shadows_pct, midtones_pct, highlights_pct, mean_sat, clip_dark, clip_bright) =
+        if sampled > 0 {
+            let n = sampled as f64;
+            let mean = luma_sum / n;
+            let variance = (luma_sq_sum / n - mean * mean).max(0.0);
+            let rms = (variance.sqrt() / 0.5).clamp(0.0, 1.0) as f32;
+            (
+                mean as f32,
+                rms,
+                (shadows_n as f64 / n) as f32,
+                (midtones_n as f64 / n) as f32,
+                (highlights_n as f64 / n) as f32,
+                (sat_sum / n).clamp(0.0, 1.0) as f32,
+                (clipped_dark_n as f64 / n) as f32,
+                (clipped_bright_n as f64 / n) as f32,
+            )
         } else {
-            0.5
-        },
+            (0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+        };
+
+    let transparent_pct = if total_visited > 0 {
+        (transparent_n as f64 / total_visited as f64).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+
+    let mean_rgb = if sampled > 0 {
+        let n = sampled as f64;
+        [
+            (r_sum as f64 / n) as f32,
+            (g_sum as f64 / n) as f32,
+            (b_sum as f64 / n) as f32,
+        ]
+    } else {
+        [128.0, 128.0, 128.0]
+    };
+
+    let mut luma_pdf = [0.0f32; 256];
+    let mut median_luma = 128u8;
+    let mut p05_luma = 0u8;
+    let mut p95_luma = 255u8;
+    if sampled > 0 {
+        let n_f = sampled as f64;
+        let mut cdf = 0.0f64;
+        let mut found_p05 = false;
+        let mut found_med = false;
+        let mut found_p95 = false;
+        for (i, &cnt) in l_bins.iter().enumerate() {
+            let p = cnt as f64 / n_f;
+            luma_pdf[i] = p as f32;
+            cdf += p;
+            if !found_p05 && cdf >= 0.05 {
+                p05_luma = i as u8;
+                found_p05 = true;
+            }
+            if !found_med && cdf >= 0.50 {
+                median_luma = i as u8;
+                found_med = true;
+            }
+            if !found_p95 && cdf >= 0.95 {
+                p95_luma = i as u8;
+                found_p95 = true;
+            }
+        }
+    }
+
+    let mut hist = HistogramData {
+        mean_luma,
+        shadows_pct,
+        midtones_pct,
+        highlights_pct,
+        contrast_rms,
+        mean_saturation: mean_sat,
+        transparent_pct,
+        clipped_shadows_pct: clip_dark,
+        clipped_highlights_pct: clip_bright,
+        luma_pdf,
+        mean_rgb,
+        median_luma,
+        p05_luma,
+        p95_luma,
         ..HistogramData::default()
     };
     for i in 0..256 {
@@ -291,7 +466,7 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
         ]
     };
 
-    // Pick up to 5 perceptually distinct dominant colors sorted by pixel frequency
+    // Pick up to 6 perceptually distinct dominant colors sorted by pixel frequency
     let mut sorted_buckets: Vec<(u32, [u8; 3])> = color_buckets
         .into_values()
         .filter(|(_, _, _, cnt)| *cnt > 0)
@@ -302,17 +477,19 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
         .collect();
     sorted_buckets.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
 
-    let mut dominant_colors: Vec<[u8; 3]> = Vec::with_capacity(5);
-    for (_, rgb) in sorted_buckets {
-        let too_close = dominant_colors.iter().any(|&ex| {
-            let dr = i32::from(rgb[0]) - i32::from(ex[0]);
-            let dg = i32::from(rgb[1]) - i32::from(ex[1]);
-            let db = i32::from(rgb[2]) - i32::from(ex[2]);
-            dr * dr + dg * dg + db * db < 42 * 42
+    let denom = sampled.max(1) as f32;
+    let mut dominant_colors: Vec<DominantColor> = Vec::with_capacity(6);
+    for (cnt, rgb) in sorted_buckets {
+        let too_close = dominant_colors.iter().any(|ex| {
+            let dr = i32::from(rgb[0]) - i32::from(ex.rgb[0]);
+            let dg = i32::from(rgb[1]) - i32::from(ex.rgb[1]);
+            let db = i32::from(rgb[2]) - i32::from(ex.rgb[2]);
+            dr * dr + dg * dg + db * db < 40 * 40
         });
         if !too_close {
-            dominant_colors.push(rgb);
-            if dominant_colors.len() >= 5 {
+            let share_pct = ((cnt as f32 / denom) * 100.0).clamp(0.1, 100.0);
+            dominant_colors.push(DominantColor { rgb, share_pct });
+            if dominant_colors.len() >= 6 {
                 break;
             }
         }
@@ -330,14 +507,36 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
     }
 }
 
-fn file_modified_unix_secs(path: &Path) -> Option<u64> {
-    fs::metadata(path)
-        .ok()?
+fn file_timestamps_unix_secs(path: &Path) -> (Option<u64>, Option<u64>) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (None, None);
+    };
+    let modified = meta
         .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
         .ok()
-        .map(|d| d.as_secs())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    (modified, created)
+}
+
+/// Fast in-memory SHA-256 hex digest for files up to 64 MB (zero extra disk reads).
+fn compute_sha256_hex_bounded(bytes: &[u8]) -> Option<String> {
+    const MAX_HASH_BYTES: usize = 64 * 1024 * 1024;
+    if bytes.is_empty() || bytes.len() > MAX_HASH_BYTES {
+        return None;
+    }
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Some(out)
 }
 
 fn describe_color_type(color: image::ColorType) -> String {
@@ -355,6 +554,59 @@ fn describe_color_type(color: image::ColorType) -> String {
         _ => "RGBA 8-bit",
     }
     .to_owned()
+}
+
+/// Builds a full `DecodedImage` directly from an in-memory RGBA8 pixel buffer (e.g. clipboard paste)
+/// with strict dimension & buffer-length safety validation.
+pub fn decoded_image_from_rgba(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    format: ImageFormatKind,
+    profile_label: &str,
+) -> CoreResult<DecodedImage> {
+    let expected = validate_rgba_dimensions(width, height)?;
+    if rgba.len() < expected {
+        return Err(CoreError::Decode {
+            path: std::path::PathBuf::from("<memory>"),
+            message: format!(
+                "RGBA buffer too short ({} bytes, expected {expected})",
+                rgba.len()
+            ),
+        });
+    }
+    let mut pixels = rgba;
+    pixels.truncate(expected);
+    let file_size = pixels.len() as u64;
+    let analysis = analyze_pixels(&pixels, width, height);
+    Ok(DecodedImage {
+        width,
+        height,
+        original_width: width,
+        original_height: height,
+        is_preview: false,
+        format,
+        file_size,
+        frames: vec![DecodedFrame {
+            width,
+            height,
+            pixels: Arc::new(pixels),
+            delay: Duration::ZERO,
+        }],
+        exif: ExifMetadata::default(),
+        color_profile: ColorProfileInfo {
+            label: profile_label.to_owned(),
+            transformed_to_srgb: false,
+        },
+        histogram: analysis.histogram,
+        ambient: analysis.ambient,
+        has_alpha: analysis.has_alpha,
+        pixel_format: "RGBA 8-bit".to_owned(),
+        dominant_colors: analysis.dominant_colors,
+        modified_unix_secs: None,
+        created_unix_secs: None,
+        sha256_hex: None,
+    })
 }
 
 /// Decodes a file from disk into a `DecodedImage`.
@@ -404,6 +656,51 @@ where
             return Ok(decoded);
         }
 
+    // Handle Camera RAW embedded full-size JPEG preview (instant pure-Rust browsing of DNG/CR2/NEF/ARW/etc.)
+    if format_hint == ImageFormatKind::Raw
+        && let Some(preview_jpeg) = extract_embedded_jpeg_preview(&bytes)
+        && let Ok(dynamic) = image::load_from_memory(preview_jpeg)
+    {
+        if is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let (modified_unix_secs, created_unix_secs) = file_timestamps_unix_secs(path);
+        let sha256_hex = compute_sha256_hex_bounded(&bytes);
+        let mut rgba = dynamic.to_rgba8();
+        rgba = exif.orientation.apply_to_rgba(rgba);
+        let (width, height) = rgba.dimensions();
+        validate_rgba_dimensions(width, height)?;
+        let analysis = analyze_pixels(rgba.as_raw(), width, height);
+        return Ok(DecodedImage {
+            width,
+            height,
+            original_width: width,
+            original_height: height,
+            is_preview: false,
+            format: ImageFormatKind::Raw,
+            file_size,
+            frames: vec![DecodedFrame {
+                width,
+                height,
+                pixels: Arc::new(rgba.into_raw()),
+                delay: Duration::ZERO,
+            }],
+            exif,
+            color_profile: ColorProfileInfo {
+                label: "sRGB (RAW Embedded Preview)".to_owned(),
+                transformed_to_srgb: false,
+            },
+            histogram: analysis.histogram,
+            ambient: analysis.ambient,
+            has_alpha: analysis.has_alpha,
+            pixel_format: "RAW Preview (RGB 8-bit)".to_owned(),
+            dominant_colors: analysis.dominant_colors,
+            modified_unix_secs,
+            created_unix_secs,
+            sha256_hex,
+        });
+    }
+
     // Standard static decode with ICC profile extraction.
     let reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
@@ -418,12 +715,7 @@ where
     })?;
 
     let (raw_w, raw_h) = decoder.dimensions();
-    if raw_w == 0 || raw_h == 0 || raw_w > MAX_SAFE_DIMENSION || raw_h > MAX_SAFE_DIMENSION {
-        return Err(CoreError::InvalidDimensions {
-            width: raw_w,
-            height: raw_h,
-        });
-    }
+    validate_rgba_dimensions(raw_w, raw_h)?;
 
     let icc_profile = decoder.icc_profile().ok().flatten();
 
@@ -440,7 +732,8 @@ where
         return Err(CoreError::Cancelled);
     }
 
-    let modified_unix_secs = file_modified_unix_secs(path);
+    let (modified_unix_secs, created_unix_secs) = file_timestamps_unix_secs(path);
+    let sha256_hex = compute_sha256_hex_bounded(&bytes);
     let pixel_format = describe_color_type(dynamic.color());
     let mut rgba = dynamic.to_rgba8();
     let color_profile = convert_icc_to_srgb_in_place(rgba.as_mut(), icc_profile.as_deref());
@@ -482,6 +775,8 @@ where
                 pixel_format: pixel_format.clone(),
                 dominant_colors: analysis.dominant_colors,
                 modified_unix_secs,
+                created_unix_secs,
+                sha256_hex: sha256_hex.clone(),
             };
             cb(preview);
         }
@@ -514,6 +809,8 @@ where
         pixel_format,
         dominant_colors: analysis.dominant_colors,
         modified_unix_secs,
+        created_unix_secs,
+        sha256_hex,
     })
 }
 
@@ -568,6 +865,7 @@ fn decode_gif_bytes(
     }
 
     let analysis = analyze_pixels(&frames[0].pixels, width, height);
+    let (modified_unix_secs, created_unix_secs) = file_timestamps_unix_secs(path);
 
     Ok(DecodedImage {
         width,
@@ -588,7 +886,9 @@ fn decode_gif_bytes(
         has_alpha: analysis.has_alpha,
         pixel_format: "Indexed 8-bit (GIF)".to_owned(),
         dominant_colors: analysis.dominant_colors,
-        modified_unix_secs: file_modified_unix_secs(path),
+        modified_unix_secs,
+        created_unix_secs,
+        sha256_hex: compute_sha256_hex_bounded(bytes),
     })
 }
 
@@ -641,6 +941,7 @@ fn decode_animated_webp_bytes(
     }
 
     let analysis = analyze_pixels(&frames[0].pixels, width, height);
+    let (modified_unix_secs, created_unix_secs) = file_timestamps_unix_secs(path);
     Ok(Some(DecodedImage {
         width,
         height,
@@ -660,7 +961,9 @@ fn decode_animated_webp_bytes(
         has_alpha: analysis.has_alpha,
         pixel_format: "RGBA 8-bit (Animated)".to_owned(),
         dominant_colors: analysis.dominant_colors,
-        modified_unix_secs: file_modified_unix_secs(path),
+        modified_unix_secs,
+        created_unix_secs,
+        sha256_hex: compute_sha256_hex_bounded(bytes),
     }))
 }
 
@@ -702,6 +1005,7 @@ fn decode_svg_bytes(
     unpremultiply_rgba_in_place(&mut rgba);
 
     let analysis = analyze_pixels(&rgba, width, height);
+    let (modified_unix_secs, created_unix_secs) = file_timestamps_unix_secs(path);
 
     Ok(DecodedImage {
         width,
@@ -727,7 +1031,9 @@ fn decode_svg_bytes(
         has_alpha: analysis.has_alpha,
         pixel_format: "Vector SVG".to_owned(),
         dominant_colors: analysis.dominant_colors,
-        modified_unix_secs: file_modified_unix_secs(path),
+        modified_unix_secs,
+        created_unix_secs,
+        sha256_hex: compute_sha256_hex_bounded(bytes),
     })
 }
 
@@ -886,17 +1192,26 @@ pub fn decode_thumbnail_file(
     }
 
     let exif = parse_exif_from_bytes(&bytes);
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| CoreError::Decode {
+    let img = if format_hint == ImageFormatKind::Raw
+        && let Some(preview_jpeg) = extract_embedded_jpeg_preview(&bytes)
+    {
+        image::load_from_memory(preview_jpeg).map_err(|e| CoreError::Decode {
             path: path.to_path_buf(),
             message: e.to_string(),
-        })?;
+        })?
+    } else {
+        let reader = ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|e| CoreError::Decode {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            })?;
 
-    let img = reader.decode().map_err(|e| CoreError::Decode {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })?;
+        reader.decode().map_err(|e| CoreError::Decode {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?
+    };
 
     if is_cancelled() {
         return Err(CoreError::Cancelled);
@@ -1067,11 +1382,19 @@ mod tests {
         assert!((analysis.histogram.green[100] - 1.0).abs() < 1e-4);
         assert!((analysis.histogram.blue[50] - 1.0).abs() < 1e-4);
         assert!((analysis.ambient.primary[0] - 200.0 / 255.0).abs() < 0.02);
-        assert_eq!(analysis.dominant_colors.first().copied(), Some([200, 100, 50]));
+        assert_eq!(
+            analysis.dominant_colors.first().map(|c| c.rgb),
+            Some([200, 100, 50])
+        );
+        assert!(analysis.histogram.midtones_pct > 0.99);
+        assert!((analysis.histogram.mean_saturation - 0.75).abs() < 0.02);
+        assert!((analysis.histogram.mean_rgb[0] - 200.0).abs() < 0.5);
+        assert!((analysis.histogram.range_percentage(0, 255) - 100.0).abs() < 0.1);
 
         buf[3] = 0;
         let analysis_after = analyze_pixels(&buf, 64, 64);
         assert!(analysis_after.has_alpha);
+        assert!(analysis_after.histogram.transparent_pct > 0.0);
     }
 
     #[test]
@@ -1093,5 +1416,38 @@ mod tests {
         assert_eq!(dst.len(), 64 * 32 * 4);
         assert_eq!(&dst[0..4], &[40, 160, 220, 128]);
         assert_eq!(&dst[dst.len() - 4..], &[40, 160, 220, 128]);
+    }
+
+    #[test]
+    fn decoded_image_from_rgba_rejects_truncated_and_oversized_buffers() {
+        assert!(decoded_image_from_rgba(0, 10, vec![], ImageFormatKind::Png, "test").is_err());
+        assert!(
+            decoded_image_from_rgba(10, 10, vec![0u8; 20], ImageFormatKind::Png, "test").is_err()
+        );
+        let valid =
+            decoded_image_from_rgba(4, 4, vec![255u8; 4 * 4 * 4], ImageFormatKind::Png, "Clipboard")
+                .expect("valid rgba should build");
+        assert_eq!((valid.width, valid.height), (4, 4));
+    }
+
+    #[test]
+    fn corrupt_and_malformed_files_return_clean_errors_without_panicking() {
+        let dir = std::env::temp_dir().join("image_viewer_fuzz_safety_test");
+        let _ = fs::create_dir_all(&dir);
+        let cases = [
+            ("bad.png", ImageFormatKind::Png, b"\x89PNG\r\n\x1a\nCORRUPT".as_slice()),
+            ("bad.jpg", ImageFormatKind::Jpeg, b"\xFF\xD8\xFF\xE0GARBAGE".as_slice()),
+            ("bad.gif", ImageFormatKind::Gif, b"GIF89a\x00\x00\x00".as_slice()),
+            ("bad.svg", ImageFormatKind::Svg, b"<svg><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///C:/Windows/win.ini\">]>&xxe;</svg>".as_slice()),
+            ("bad.dng", ImageFormatKind::Raw, b"II*\x00\x08\x00\x00\x00BADRAW".as_slice()),
+        ];
+        for (name, fmt, data) in cases {
+            let p = dir.join(name);
+            fs::write(&p, data).expect("write test case");
+            let res = decode_image_file::<fn(DecodedImage)>(&p, fmt, &|| false, None);
+            assert!(res.is_err(), "expected clean error for malformed {name}");
+            let _ = fs::remove_file(&p);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

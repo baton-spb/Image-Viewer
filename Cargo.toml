@@ -9,7 +9,7 @@ members = [
 default-members = ["crates/viewer-app"]
 
 [workspace.package]
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 license = "MIT"
 description = "High-performance native Windows Image Viewer in Rust with DX12/Vulkan GPU acceleration and Neo Glass UI"
@@ -32,7 +32,7 @@ dirs = "6.0"
 egui = "0.31.1"
 egui-wgpu = "0.31.1"
 egui-winit = { version = "0.31.1", default-features = false, features = ["clipboard", "links"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "rayon"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "tga", "hdr", "pnm", "rayon"] }
 kamadak-exif = "0.6"
 log = "0.4"
 env_logger = "0.11"
@@ -43,6 +43,8 @@ rayon = "1.10"
 resvg = "0.45.1"
 rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
 thiserror = "2.0"
 toml = "0.8"
 wgpu = "24.0.1"
@@ -52,6 +54,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Globalization",
+    "Win32_Networking_WinHttp",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_UI_Controls",

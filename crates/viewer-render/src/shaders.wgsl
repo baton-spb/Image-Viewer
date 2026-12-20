@@ -56,28 +56,33 @@ fn fs_ambient(in: FullscreenOut) -> @location(0) vec4<f32> {
     let c1 = vec2<f32>(0.24 + drift_x, 0.30 + drift_y);
     let c2 = vec2<f32>(0.76 - drift_x, 0.68 - drift_y);
     let c3 = vec2<f32>(0.50 + drift_y * 0.7, 0.14);
+    let c4 = vec2<f32>(0.50 - drift_x * 0.6, 0.88);
 
     let d1 = length((uv - c1) * vec2<f32>(aspect, 1.0));
     let d2 = length((uv - c2) * vec2<f32>(aspect, 1.0));
     let d3 = length((uv - c3) * vec2<f32>(aspect, 1.0));
+    let d4 = length((uv - c4) * vec2<f32>(aspect, 1.0));
 
-    let bloom1 = exp(-d1 * d1 * 2.1);
-    let bloom2 = exp(-d2 * d2 * 1.9);
-    let bloom3 = exp(-d3 * d3 * 3.4);
+    let bloom1 = exp(-d1 * d1 * 2.0);
+    let bloom2 = exp(-d2 * d2 * 1.85);
+    let bloom3 = exp(-d3 * d3 * 3.1);
+    let bloom4 = exp(-d4 * d4 * 2.8);
 
     // Calm neutral studio charcoal glass vs airy frosted alabaster (calibrated in sRGB space)
-    let dark_base = mix(vec3<f32>(0.070, 0.075, 0.088), vec3<f32>(0.048, 0.052, 0.062), uv.y);
-    let light_base = mix(vec3<f32>(0.955, 0.962, 0.974), vec3<f32>(0.915, 0.925, 0.942), uv.y);
+    let dark_base = mix(vec3<f32>(0.072, 0.078, 0.092), vec3<f32>(0.046, 0.050, 0.060), uv.y);
+    let light_base = mix(vec3<f32>(0.958, 0.965, 0.978), vec3<f32>(0.912, 0.923, 0.942), uv.y);
 
     let dark_glow =
-        u_ambient.primary.rgb * bloom1 * 0.22 +
-        u_ambient.secondary.rgb * bloom2 * 0.18 +
-        u_ambient.accent.rgb * bloom3 * 0.12;
+        u_ambient.primary.rgb * bloom1 * 0.24 +
+        u_ambient.secondary.rgb * bloom2 * 0.19 +
+        u_ambient.accent.rgb * bloom3 * 0.14 +
+        mix(u_ambient.primary.rgb, u_ambient.accent.rgb, 0.5) * bloom4 * 0.09;
 
     let light_glow =
-        (u_ambient.primary.rgb - vec3<f32>(0.5)) * bloom1 * 0.09 +
+        (u_ambient.primary.rgb - vec3<f32>(0.5)) * bloom1 * 0.10 +
         (u_ambient.secondary.rgb - vec3<f32>(0.5)) * bloom2 * 0.08 +
-        (u_ambient.accent.rgb - vec3<f32>(0.5)) * bloom3 * 0.05;
+        (u_ambient.accent.rgb - vec3<f32>(0.5)) * bloom3 * 0.06 +
+        (u_ambient.accent.rgb - vec3<f32>(0.5)) * bloom4 * 0.04;
 
     let dark_col = dark_base + dark_glow * ambient_strength;
     let light_col = clamp(light_base + light_glow * ambient_strength, vec3<f32>(0.86), vec3<f32>(0.99));
@@ -123,6 +128,10 @@ struct ImageUniforms {
     transparency_mode: u32,
     // Cell size in screen pixels for Subtle Checker mode
     checker_cell_px: f32,
+    // Non-destructive GPU color grading: (exposure, contrast, saturation, temperature)
+    grade_a: vec4<f32>,
+    // (sharpness, reserved, reserved, reserved)
+    grade_b: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -293,6 +302,46 @@ fn linear_to_srgb(rgb: vec3<f32>) -> vec3<f32> {
     );
 }
 
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    let clamped = clamp(c, 0.0, 1.0);
+    if (clamped <= 0.04045) {
+        return clamped / 12.92;
+    }
+    return pow((clamped + 0.055) / 1.055, 2.4);
+}
+
+fn srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        srgb_to_linear_channel(rgb.r),
+        srgb_to_linear_channel(rgb.g),
+        srgb_to_linear_channel(rgb.b),
+    );
+}
+
+fn apply_color_grade_linear(rgb_lin: vec3<f32>) -> vec3<f32> {
+    let exposure = u_img.grade_a.x;
+    let contrast = u_img.grade_a.y;
+    let saturation = u_img.grade_a.z;
+    let temperature = u_img.grade_a.w;
+    if (abs(exposure) < 0.002 && abs(contrast) < 0.002 && abs(saturation) < 0.002 && abs(temperature) < 0.002) {
+        return rgb_lin;
+    }
+
+    let exp_mul = exp2(clamp(exposure, -2.0, 2.0));
+    let wb = vec3<f32>(
+        max(1.0 + temperature * 0.18, 0.2),
+        1.0,
+        max(1.0 - temperature * 0.18, 0.2),
+    );
+    let graded_lin = clamp(rgb_lin * exp_mul * wb, vec3<f32>(0.0), vec3<f32>(4.0));
+    var srgb = linear_to_srgb(graded_lin);
+    let c_mul = 1.0 + contrast * 0.85;
+    srgb = clamp((srgb - vec3<f32>(0.5)) * c_mul + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    let luma = dot(srgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    srgb = clamp(mix(vec3<f32>(luma), srgb, max(1.0 + saturation, 0.0)), vec3<f32>(0.0), vec3<f32>(1.0));
+    return srgb_to_linear(srgb);
+}
+
 @fragment
 fn fs_image(in: ImageVertOut) -> @location(0) vec4<f32> {
     // Both `u_img.filter_mode` and `u_img.screen_scale` are uniform across the draw call,
@@ -308,6 +357,25 @@ fn fs_image(in: ImageVertOut) -> @location(0) vec4<f32> {
     } else {
         texel = sample_lanczos3(in.uv);
     }
+
+    // Subtle real-time unsharp mask when user adjusts sharpness slider
+    let sharp = u_img.grade_b.x;
+    if (sharp > 0.002) {
+        let dx = vec2<f32>(u_img.inv_tex_size.x, 0.0);
+        let dy = vec2<f32>(0.0, u_img.inv_tex_size.y);
+        let n_avg = (
+            textureSample(t_image, s_linear, in.uv - dx).rgb +
+            textureSample(t_image, s_linear, in.uv + dx).rgb +
+            textureSample(t_image, s_linear, in.uv - dy).rgb +
+            textureSample(t_image, s_linear, in.uv + dy).rgb
+        ) * 0.25;
+        texel = vec4<f32>(
+            clamp(texel.rgb + (texel.rgb - n_avg) * (sharp * 1.6), vec3<f32>(0.0), vec3<f32>(1.0)),
+            texel.a,
+        );
+    }
+
+    texel = vec4<f32>(apply_color_grade_linear(texel.rgb), texel.a);
 
     let show_bounds = (u_img.flip_flags & 4u) != 0u;
     let dx_px = min(in.uv.x, 1.0 - in.uv.x) * u_img.tex_size.x * u_img.screen_scale;

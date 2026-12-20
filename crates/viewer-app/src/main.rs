@@ -6,6 +6,7 @@ mod i18n;
 mod icons;
 mod state;
 mod theme;
+mod tools_ui;
 mod ui;
 
 use std::path::PathBuf;
@@ -112,6 +113,10 @@ struct Cli {
     #[arg(long)]
     print_reg_script: bool,
 
+    /// Check GitHub Releases for a newer version and print status to stdout.
+    #[arg(long)]
+    check_update: bool,
+
     /// Internal QA flag to open Settings on startup for screenshot verification.
     #[arg(long, hide = true)]
     open_settings: bool,
@@ -123,6 +128,30 @@ struct Cli {
     /// Internal QA flag to open the Inspector drawer on startup for screenshot verification.
     #[arg(long, hide = true)]
     open_inspector: bool,
+
+    /// Internal QA flag to open the Inspector inline customization panel on startup.
+    #[arg(long, hide = true)]
+    open_inspector_customize: bool,
+
+    /// Internal QA flag to override Inspector logical width on startup.
+    #[arg(long, hide = true)]
+    inspector_width: Option<f32>,
+
+    /// Internal QA flag to preview Expanded Histogram + Pinned Eyedropper & History.
+    #[arg(long, hide = true)]
+    preview_tools: bool,
+
+    /// Internal QA flag to preview a specific new studio mode (`grid`, `compare`, `grade`, `annotate`, `resize`).
+    #[arg(long, hide = true)]
+    preview_feature: Option<String>,
+
+    /// Internal QA flag to preview an available update banner & Settings card.
+    #[arg(long, hide = true)]
+    preview_update: bool,
+
+    /// Internal QA flag to pre-fill the Settings search bar for screenshot verification.
+    #[arg(long, hide = true)]
+    settings_search: Option<String>,
 
     /// Internal QA flag to override transparent PNG backdrop mode for screenshot verification.
     #[arg(long, value_enum, hide = true)]
@@ -152,6 +181,27 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if cli.check_update {
+        let bytes = viewer_win32::http_get_bytes(viewer_core::GITHUB_LATEST_RELEASE_URL)?;
+        let info = viewer_core::parse_github_release_json(&bytes)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        if info.is_newer_than_current() {
+            println!(
+                "Update available: {} (current v{}) -> {}",
+                info.tag_name,
+                viewer_core::CURRENT_VERSION,
+                info.asset_name
+            );
+        } else {
+            println!(
+                "Up to date: v{} (latest on GitHub: {})",
+                viewer_core::CURRENT_VERSION,
+                info.tag_name
+            );
+        }
+        return Ok(());
+    }
+
     ViewerApp::run(LaunchConfig {
         initial_path: cli.path,
         screenshot_path: cli.screenshot,
@@ -161,6 +211,12 @@ fn main() -> Result<()> {
         open_settings_on_start: cli.open_settings,
         open_menu_on_start: cli.open_menu,
         open_inspector_on_start: cli.open_inspector,
+        open_inspector_customize: cli.open_inspector_customize,
+        inspector_width_override: cli.inspector_width,
+        preview_tools: cli.preview_tools,
+        preview_feature: cli.preview_feature,
+        preview_update: cli.preview_update,
+        settings_search_init: cli.settings_search,
         backdrop_override: cli.backdrop.map(Into::into),
     })
 }

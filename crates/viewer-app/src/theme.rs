@@ -181,7 +181,7 @@ pub fn paint_glass_surface(
 }
 
 /// Minimalist floating icon button placed at an exact pixel `rect` (zero layout drift)
-/// with smooth responsive hover/active transitions.
+/// with smooth responsive hover/active/press micro-animations.
 pub fn paint_glass_icon_at(
     ui: &mut Ui,
     id_salt: &str,
@@ -192,12 +192,19 @@ pub fn paint_glass_icon_at(
     pal: &NeoGlassPalette,
 ) -> egui::Response {
     let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let hover_t = ui
         .ctx()
         .animate_bool_responsive(ui.make_persistent_id((id_salt, "hov")), resp.hovered());
     let active_t = ui
         .ctx()
         .animate_bool_responsive(ui.make_persistent_id((id_salt, "act")), active);
+    let press_t = ui.ctx().animate_bool_responsive(
+        ui.make_persistent_id((id_salt, "prs")),
+        resp.is_pointer_button_down_on(),
+    );
     let p = ui.painter();
 
     if active_t > 0.01 {
@@ -209,6 +216,17 @@ pub fn paint_glass_icon_at(
             Stroke::new(1.0_f32, scale_alpha(pal.border_subtle, active_t)),
             StrokeKind::Inside,
         );
+        // Subtle 10x2px accent pill cleanly tucked along the bottom edge of active buttons
+        let bar_a = (active_t * f32::from(pal.accent.a())).round().clamp(0.0, 255.0) as u8;
+        let bar_r = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.max.y - 2.2),
+            Vec2::new(10.0, 2.0),
+        );
+        p.rect_filled(
+            bar_r,
+            CornerRadius::same(1),
+            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), bar_a),
+        );
     } else if hover_t > 0.01 {
         p.rect_filled(rect, CornerRadius::same(8), scale_alpha(pal.pill_hover, hover_t));
     }
@@ -219,10 +237,17 @@ pub fn paint_glass_icon_at(
         lerp_color(pal.icon_default, pal.icon_hover, hover_t)
     };
 
-    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(15.0));
+    let base_sz = (rect.width().min(rect.height()) * 0.56).clamp(15.5, 19.0);
+    let icon_sz = base_sz * (1.0 - 0.09 * press_t);
+    let icon_center = Pos2::new(rect.center().x, rect.center().y - active_t * 0.9);
+    let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_sz));
     paint_icon(p, icon_rect, icon, icon_color);
 
-    resp.on_hover_text(tooltip)
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
 }
 
 /// Paints a crisp 1px vertical hairline divider centered inside `rect`.
@@ -248,6 +273,9 @@ pub fn paint_glass_chip_at(
     pal: &NeoGlassPalette,
 ) -> egui::Response {
     let resp = ui.interact(rect, ui.make_persistent_id(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let hover_t = ui
         .ctx()
         .animate_bool_responsive(ui.make_persistent_id((id_salt, "hov")), resp.hovered());
@@ -278,7 +306,11 @@ pub fn paint_glass_chip_at(
         galley,
         fg,
     );
-    resp.on_hover_text(tooltip)
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
 }
 
 fn scale_alpha(c: Color32, factor: f32) -> Color32 {
@@ -302,7 +334,8 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Unified glass pill button used inside modals and Inspector drawer.
+/// Unified glass pill button used inside modals, bars, and Inspector drawer
+/// with silky hover color blending and subtle tactile press feel.
 pub fn glass_button(
     ui: &mut Ui,
     label: &str,
@@ -319,39 +352,49 @@ pub fn glass_button(
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
     let desired = Vec2::new((galley.size().x + 18.0).max(32.0), 28.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("gb_hov"), resp.hovered());
+    let prs_t = ui
+        .ctx()
+        .animate_bool_responsive(resp.id.with("gb_prs"), resp.is_pointer_button_down_on());
 
+    let draw_rect = rect.shrink(0.6 * prs_t);
     let fill = if active {
-        pal.accent_soft
-    } else if resp.hovered() {
-        pal.pill_hover
+        lerp_color(pal.accent_soft, pal.pill_hover, hov_t * 0.25)
     } else {
-        pal.pill_fill
+        lerp_color(pal.pill_fill, pal.pill_hover, hov_t)
     };
     let stroke_col = if active {
         pal.accent
-    } else if resp.hovered() {
-        pal.border_hover
     } else {
-        pal.border_subtle
+        lerp_color(pal.border_subtle, pal.border_hover, hov_t)
     };
 
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), fill);
+    p.rect_filled(draw_rect, CornerRadius::same(8), fill);
     p.rect_stroke(
-        rect,
+        draw_rect,
         CornerRadius::same(8),
         Stroke::new(1.0_f32, stroke_col),
         StrokeKind::Inside,
     );
     p.galley(
         Pos2::new(
-            (rect.center().x - galley.size().x * 0.5).round(),
-            (rect.center().y - galley.size().y * 0.5).round(),
+            (draw_rect.center().x - galley.size().x * 0.5).round(),
+            (draw_rect.center().y - galley.size().y * 0.5).round(),
         ),
         galley,
         fg,
     );
-    resp.on_hover_text(tooltip)
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    }
 }
 
 /// Clean keycap badge for the Hotkeys overlay.
@@ -427,6 +470,9 @@ pub fn glass_menu_row(
 ) -> egui::Response {
     let desired = Vec2::new(ui.available_width().max(180.0), 30.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let hover_t = ui
         .ctx()
         .animate_bool_responsive(ui.make_persistent_id(("menu_row", label)), resp.hovered());
@@ -499,6 +545,120 @@ pub fn glass_section_card(ui: &mut Ui, pal: &NeoGlassPalette, add_contents: impl
         .show(ui, |ui| {
             ui.set_width((ui.available_width()).max(120.0));
             add_contents(ui);
+        });
+}
+
+/// Minimalistic collapsible Neo Glass accordion card for Settings topics.
+/// Clicking the full-width header smoothly toggles `open`, while `force_open`
+/// automatically expands matching cards during live search.
+#[allow(clippy::too_many_arguments)]
+pub fn glass_collapsible_card(
+    ui: &mut Ui,
+    id_salt: &str,
+    title: &str,
+    summary: &str,
+    summary_accent: bool,
+    open: &mut bool,
+    force_open: bool,
+    pal: &NeoGlassPalette,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let is_open = *open || force_open;
+
+    egui::Frame::new()
+        .fill(pal.card_fill)
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
+        .corner_radius(CornerRadius::same(11))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            let avail_w = ui.available_width().max(120.0);
+            ui.set_width(avail_w);
+
+            // Full-width clickable accordion header row
+            let (hdr_rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 26.0), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let hov = ui
+                .ctx()
+                .animate_bool_responsive(ui.make_persistent_id((id_salt, "acc_hov")), resp.hovered());
+            let open_t = ui
+                .ctx()
+                .animate_bool_responsive(ui.make_persistent_id((id_salt, "acc_open")), is_open);
+
+            let p = ui.painter();
+            if hov > 0.01 {
+                p.rect_filled(
+                    hdr_rect.expand2(Vec2::new(6.0, 2.0)),
+                    CornerRadius::same(7),
+                    scale_alpha(pal.pill_hover, hov * 0.65),
+                );
+            }
+
+            // Smoothly rotating vector chevron glyph (`▸` -> `▾`)
+            let ch_c = Pos2::new(hdr_rect.min.x + 6.0, hdr_rect.center().y);
+            let angle = open_t * std::f32::consts::FRAC_PI_2;
+            let (sa, ca) = angle.sin_cos();
+            let rot = |dx: f32, dy: f32| -> Pos2 {
+                Pos2::new(ch_c.x + dx * ca - dy * sa, ch_c.y + dx * sa + dy * ca)
+            };
+            let chev_col = if is_open || resp.hovered() {
+                pal.text_primary
+            } else {
+                pal.text_muted
+            };
+            let ch_st = Stroke::new(1.5_f32, chev_col);
+            p.line_segment([rot(-2.0, -4.0), rot(2.5, 0.0)], ch_st);
+            p.line_segment([rot(2.5, 0.0), rot(-2.0, 4.0)], ch_st);
+
+            // Section title
+            let title_font = FontId::new(12.5, FontFamily::Proportional);
+            let title_galley = p.layout_no_wrap(title.to_owned(), title_font, pal.text_primary);
+            let title_x = (hdr_rect.min.x + 20.0).round();
+            let title_w = title_galley.size().x;
+            p.galley(
+                Pos2::new(title_x, (hdr_rect.center().y - title_galley.size().y * 0.5).round()),
+                title_galley,
+                pal.text_primary,
+            );
+
+            // Compact current-value summary on right when collapsed (or accent badge if update available)
+            if !summary.is_empty() && (!is_open || summary_accent) {
+                let sum_col = if summary_accent {
+                    pal.accent
+                } else {
+                    pal.text_muted
+                };
+                let sum_galley = p.layout_no_wrap(
+                    summary.to_owned(),
+                    FontId::new(11.0, FontFamily::Proportional),
+                    sum_col,
+                );
+                let clip_min_x = (title_x + title_w + 10.0).min(hdr_rect.max.x - 16.0);
+                let clip = Rect::from_min_max(Pos2::new(clip_min_x, hdr_rect.min.y), hdr_rect.max);
+                let sum_x = (hdr_rect.max.x - sum_galley.size().x).max(clip_min_x).round();
+                p.with_clip_rect(clip).galley(
+                    Pos2::new(sum_x, (hdr_rect.center().y - sum_galley.size().y * 0.5).round()),
+                    sum_galley,
+                    sum_col,
+                );
+            }
+
+            if resp.clicked() && !force_open {
+                *open = !*open;
+            }
+
+            if is_open {
+                ui.add_space(4.0);
+                let (div_r, _) = ui.allocate_exact_size(Vec2::new(avail_w, 1.0), Sense::hover());
+                let dy = div_r.center().y.round();
+                ui.painter().line_segment(
+                    [Pos2::new(div_r.min.x, dy), Pos2::new(div_r.max.x, dy)],
+                    Stroke::new(1.0_f32, pal.divider),
+                );
+                ui.add_space(8.0);
+                add_contents(ui);
+            }
         });
 }
 

@@ -30,6 +30,7 @@ pub fn sample_entries() -> Vec<ImageEntry> {
             file_name: name.to_owned(),
             format,
             file_size: fake_size,
+            modified_unix_secs: None,
             sample_id: Some(idx),
         })
         .collect()
@@ -89,6 +90,8 @@ pub fn generate_sample_image(sample_id: usize) -> DecodedImage {
         pixel_format: "RGBA 8-bit".to_owned(),
         dominant_colors: analysis.dominant_colors,
         modified_unix_secs: None,
+        created_unix_secs: None,
+        sha256_hex: None,
     }
 }
 
@@ -143,7 +146,7 @@ fn sample_metadata(sample_id: usize) -> (ImageFormatKind, u64, ExifMetadata, Col
                 focal_length: Some("38 mm".to_owned()),
                 date_taken: Some("2026-11-18 23:14:09".to_owned()),
                 color_space: Some("Display P3 -> sRGB".to_owned()),
-                software: None,
+                ..ExifMetadata::default()
             },
             ColorProfileInfo {
                 label: "Display P3 -> sRGB".to_owned(),
@@ -164,7 +167,7 @@ fn sample_metadata(sample_id: usize) -> (ImageFormatKind, u64, ExifMetadata, Col
                 focal_length: Some("50 mm".to_owned()),
                 date_taken: Some("2026-10-04 16:42:31".to_owned()),
                 color_space: Some("sRGB".to_owned()),
-                software: None,
+                ..ExifMetadata::default()
             },
             ColorProfileInfo::default(),
         ),
@@ -182,7 +185,7 @@ fn sample_metadata(sample_id: usize) -> (ImageFormatKind, u64, ExifMetadata, Col
                 focal_length: Some("35 mm".to_owned()),
                 date_taken: Some("2026-09-21 19:27:55".to_owned()),
                 color_space: Some("Adobe RGB -> sRGB".to_owned()),
-                software: None,
+                ..ExifMetadata::default()
             },
             ColorProfileInfo {
                 label: "Adobe RGB (1998) -> sRGB".to_owned(),
@@ -203,7 +206,7 @@ fn sample_metadata(sample_id: usize) -> (ImageFormatKind, u64, ExifMetadata, Col
                 focal_length: Some("45 mm".to_owned()),
                 date_taken: Some("2026-08-12 07:15:12".to_owned()),
                 color_space: Some("sRGB".to_owned()),
-                software: None,
+                ..ExifMetadata::default()
             },
             ColorProfileInfo::default(),
         ),
@@ -221,7 +224,7 @@ fn sample_metadata(sample_id: usize) -> (ImageFormatKind, u64, ExifMetadata, Col
                 focal_length: Some("80 mm".to_owned()),
                 date_taken: Some("2026-12-01 11:00:00".to_owned()),
                 color_space: Some("sRGB IEC61966-2.1".to_owned()),
-                software: None,
+                ..ExifMetadata::default()
             },
             ColorProfileInfo {
                 label: "sRGB IEC61966-2.1".to_owned(),

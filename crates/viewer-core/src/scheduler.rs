@@ -148,6 +148,16 @@ impl ImageEngine {
         self.inflight_thumbs.clear();
     }
 
+    /// Requests decoding of a specific secondary entry (e.g. Split Compare image B) into L2/L1.
+    pub fn request_prefetch_entry(&mut self, index: usize, entry: &ImageEntry) {
+        if self.l2_cache.contains(&entry.path) || self.inflight_images.contains(&entry.path) {
+            return;
+        }
+        let generation = self.current_generation();
+        let wake = self.wake_ui.clone();
+        self.spawn_decode(index, entry.clone(), generation, DecodePriority::Prefetch, wake);
+    }
+
     /// Requests the active image for immediate display. Bumps the navigation generation so
     /// any stale full-res decode tasks from rapid `←/→` scrubbing cancel cleanly.
     /// Returns `Some(Arc<DecodedImage>)` synchronously on L2 cache hit.

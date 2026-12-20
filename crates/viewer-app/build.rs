@@ -57,7 +57,7 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "baton-spb"
-      VALUE "FileDescription", "Image-Viewer — Native GPU Image Viewer"
+      VALUE "FileDescription", "Image-Viewer"
       VALUE "FileVersion", "{maj}.{min}.{pat}.0"
       VALUE "InternalName", "Image-Viewer"
       VALUE "OriginalFilename", "Image-Viewer.exe"

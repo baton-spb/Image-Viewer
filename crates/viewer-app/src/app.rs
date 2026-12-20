@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use viewer_core::{AppSettings, Language, ThemeMode, TransparencyBackdrop};
+use viewer_core::{
+    AppSettings, Language, ReleaseInfo, SemVer, ThemeMode, TransparencyBackdrop,
+    cleanup_previous_update_backup,
+};
 use viewer_render::{GpuRenderer, SceneRenderParams};
 use viewer_win32::{BackdropStyle, apply_window_backdrop, place_window_behind_no_activate};
 use winit::application::ApplicationHandler;
@@ -88,6 +91,12 @@ pub struct LaunchConfig {
     pub open_settings_on_start: bool,
     pub open_menu_on_start: bool,
     pub open_inspector_on_start: bool,
+    pub open_inspector_customize: bool,
+    pub inspector_width_override: Option<f32>,
+    pub preview_tools: bool,
+    pub preview_feature: Option<String>,
+    pub preview_update: bool,
+    pub settings_search_init: Option<String>,
     pub backdrop_override: Option<TransparencyBackdrop>,
 }
 
@@ -112,6 +121,9 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn run(config: LaunchConfig) -> Result<()> {
+        // Silently remove any `.old` / `.new` staging files left over from a previous in-place update.
+        cleanup_previous_update_backup();
+
         let screenshot_mode = config.screenshot_path.is_some();
         let settings = if screenshot_mode {
             AppSettings::default()
@@ -139,15 +151,147 @@ impl ViewerApp {
             state.settings.show_inspector = true;
             state.inspector_anim = 1.0;
         }
+        if config.open_inspector_customize {
+            state.settings.show_inspector = true;
+            state.inspector_anim = 1.0;
+            state.inspector_customize_open = true;
+        }
+        if let Some(w) = config.inspector_width_override {
+            state.settings.inspector.width = w.clamp(240.0, 540.0);
+        }
+        if config.preview_tools {
+            state.settings.show_inspector = true;
+            state.inspector_anim = 1.0;
+            state.settings.inspector.open_histogram = false;
+            state.settings.inspector.open_palette = false;
+            state.settings.inspector.open_pixel_loupe = true;
+            state.eyedropper_active = true;
+            let sample_pins = [
+                crate::state::HoveredPixel {
+                    x: 1824,
+                    y: 1450,
+                    rgba: [255, 134, 96, 255],
+                },
+                crate::state::HoveredPixel {
+                    x: 240,
+                    y: 120,
+                    rgba: [108, 199, 232, 255],
+                },
+                crate::state::HoveredPixel {
+                    x: 520,
+                    y: 680,
+                    rgba: [19, 179, 152, 255],
+                },
+                crate::state::HoveredPixel {
+                    x: 610,
+                    y: 440,
+                    rgba: [240, 244, 248, 255],
+                },
+            ];
+            state.pinned_pixel = Some(sample_pins[0]);
+            state.picked_history = sample_pins.to_vec();
+            let mut grid = [[[108u8, 199, 232, 255]; 9]; 9];
+            for (y, row) in grid.iter_mut().enumerate() {
+                for (x, cell) in row.iter_mut().enumerate() {
+                    if y >= 3 {
+                        *cell = [255, 134, 96, 255];
+                    }
+                    if y == 5 && (2..=6).contains(&x) {
+                        *cell = [20, 22, 26, 255];
+                    }
+                }
+            }
+            state.loupe_patch = Some((
+                egui::Pos2::new(480.0, 290.0),
+                crate::state::LoupePatch {
+                    grid,
+                    center: sample_pins[0],
+                },
+            ));
+        }
+        if let Some(feat) = config.preview_feature.as_deref() {
+            match feat {
+                "grid" => {
+                    state.grid_view_open = true;
+                    state.modal_anim = 1.0;
+                }
+                "compare" => {
+                    state.push_undo_snapshot();
+                    state.color_grade.exposure = 0.65;
+                    state.color_grade.contrast = 0.45;
+                    state.color_grade.saturation = 0.60;
+                    state.color_grade.temperature = 0.50;
+                    state.action_toggle_compare();
+                    state.show_adjust_panel = true;
+                }
+                "grade" => {
+                    state.show_adjust_panel = true;
+                    state.color_grade.exposure = 0.25;
+                    state.color_grade.contrast = 0.18;
+                    state.color_grade.saturation = 0.22;
+                }
+                "annotate" => {
+                    state.annotate.active = true;
+                    state.annotate.items.push(viewer_core::AnnotationItem {
+                        tool: viewer_core::AnnotationTool::Arrow,
+                        start_uv: [0.22, 0.26],
+                        end_uv: [0.46, 0.34],
+                        points_uv: Vec::new(),
+                        color: [239, 68, 68, 255],
+                        thickness_norm: 0.008,
+                    });
+                    state.annotate.items.push(viewer_core::AnnotationItem {
+                        tool: viewer_core::AnnotationTool::PrivacyBlur,
+                        start_uv: [0.35, 0.65],
+                        end_uv: [0.65, 0.78],
+                        points_uv: Vec::new(),
+                        color: [255, 255, 255, 255],
+                        thickness_norm: 0.008,
+                    });
+                }
+                "resize" => {
+                    state.resize_dialog.open = true;
+                    state.resize_dialog.width = 1280;
+                    state.resize_dialog.height = 693;
+                    state.resize_dialog.estimated_bytes = Some(148_400);
+                    state.modal_anim = 1.0;
+                }
+                _ => {}
+            }
+        }
         if let Some(bg) = config.backdrop_override {
             state.settings.transparency_backdrop = bg;
+        }
+        if let Some(q) = &config.settings_search_init {
+            state.settings_search = q.clone();
+        }
+        if config.preview_update {
+            state.update_status = crate::state::UpdateStatus::Available(ReleaseInfo {
+                version: SemVer {
+                    major: 1,
+                    minor: 1,
+                    patch: 0,
+                },
+                tag_name: "v1.1.0".to_owned(),
+                notes: "In-app auto-updater & performance improvements".to_owned(),
+                html_url: "https://github.com/baton-spb/Image-Viewer/releases/tag/v1.1.0".to_owned(),
+                asset_name: "Image-Viewer-v1.1.0-windows-x64.exe".to_owned(),
+                download_url: String::new(),
+                asset_size: 9_850_000,
+                checksums_url: None,
+            });
         }
 
         let event_loop = EventLoop::<AppUserEvent>::with_user_event().build()?;
         let proxy = event_loop.create_proxy();
-        state.engine.set_wake_callback(Arc::new(move || {
+        state.set_wake_callback(Arc::new(move || {
             let _ = proxy.send_event(AppUserEvent::WorkerWake);
         }));
+
+        // Automatic background update check on startup (never runs during `--screenshot` checks)
+        if !screenshot_mode && !config.preview_update && state.settings.auto_check_updates {
+            state.action_check_updates(true);
+        }
 
         if screenshot_mode {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -200,6 +344,18 @@ impl ViewerApp {
                 None
             };
             rt.window.set_fullscreen(fs);
+        }
+
+        if self.state.pending_always_on_top_sync {
+            self.state.pending_always_on_top_sync = false;
+            if !self.state.screenshot_mode {
+                let lvl = if self.state.always_on_top {
+                    winit::window::WindowLevel::AlwaysOnTop
+                } else {
+                    winit::window::WindowLevel::Normal
+                };
+                rt.window.set_window_level(lvl);
+            }
         }
 
         let size = rt.window.inner_size();
@@ -272,6 +428,31 @@ impl ViewerApp {
             self.state.start_time.elapsed().as_secs_f32()
         };
 
+        let effective_grade = if self.state.adjust_hold_original {
+            viewer_core::ColorGrade::default()
+        } else {
+            self.state.color_grade
+        };
+        let compare_path = if self.state.compare.active {
+            match self.state.compare.mode {
+                crate::state::CompareMode::BeforeAfter => active_path.clone(),
+                crate::state::CompareMode::TwoFiles if self.state.entries.len() > 1 => {
+                    let b_idx = self
+                        .state
+                        .compare
+                        .second_index
+                        .min(self.state.entries.len() - 1);
+                    self.state.entries.get(b_idx).map(|e| e.path.clone())
+                }
+                crate::state::CompareMode::TwoFiles => active_path.clone(),
+            }
+        } else {
+            None
+        };
+        let compare_split_x_px = compare_path.as_ref().map(|_| {
+            ((surf_w as f32) * self.state.compare.split_t.clamp(0.05, 0.95)).round() as u32
+        });
+
         let scene_params = SceneRenderParams {
             active_path: active_path.as_deref(),
             viewport_width: surf_w,
@@ -295,6 +476,9 @@ impl ViewerApp {
             transparency_backdrop: self.state.settings.transparency_backdrop,
             checker_cell_size: self.state.settings.checker_cell_size,
             show_transparent_bounds: self.state.settings.show_transparent_bounds,
+            color_grade: effective_grade,
+            compare_path: compare_path.as_deref(),
+            compare_split_x_px,
         };
 
         // Decide whether this frame should also be captured to PNG for `--screenshot`

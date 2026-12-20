@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
+use crate::scanner::SortOrder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Language {
@@ -140,6 +141,62 @@ impl TransparencyBackdrop {
     }
 }
 
+/// Persistent customization for the right-side Inspector ("Сведения") drawer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InspectorConfig {
+    /// Logical width of the Inspector drawer in points (240..=540).
+    pub width: f32,
+    /// Compact row density for showing more fields at once.
+    pub compact: bool,
+    /// Module visibility toggles.
+    pub show_histogram: bool,
+    pub show_palette: bool,
+    pub show_pixel_loupe: bool,
+    pub show_image_info: bool,
+    pub show_analysis: bool,
+    pub show_exif: bool,
+    pub show_engine: bool,
+    pub show_actions: bool,
+    /// Per-card expanded states (`true` = expanded, `false` = collapsed).
+    pub open_histogram: bool,
+    pub open_palette: bool,
+    pub open_pixel_loupe: bool,
+    pub open_image_info: bool,
+    pub open_analysis: bool,
+    pub open_exif: bool,
+    pub open_engine: bool,
+    /// Interactive Histogram display preferences.
+    pub histogram_log_scale: bool,
+    pub histogram_expanded: bool,
+}
+
+impl Default for InspectorConfig {
+    fn default() -> Self {
+        Self {
+            width: 316.0,
+            compact: false,
+            show_histogram: true,
+            show_palette: true,
+            show_pixel_loupe: true,
+            show_image_info: true,
+            show_analysis: true,
+            show_exif: true,
+            show_engine: true,
+            show_actions: true,
+            open_histogram: true,
+            open_palette: true,
+            open_pixel_loupe: true,
+            open_image_info: true,
+            open_analysis: true,
+            open_exif: true,
+            open_engine: true,
+            histogram_log_scale: false,
+            histogram_expanded: false,
+        }
+    }
+}
+
 /// Persistent user configuration saved in `%APPDATA%\Image-Viewer\settings.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -170,6 +227,18 @@ pub struct AppSettings {
     pub checker_cell_size: f32,
     /// Draw a whisper-thin 1px frame showing exact image canvas bounds for transparent files.
     pub show_transparent_bounds: bool,
+    /// Automatically check GitHub Releases for newer versions on startup (silent when up-to-date).
+    pub auto_check_updates: bool,
+    /// Width, density, visible widgets, and collapsed state of the Inspector ("Сведения") drawer.
+    pub inspector: InspectorConfig,
+    /// Up to 6 most recently opened image files shown on the Welcome Home screen.
+    pub recent_files: Vec<String>,
+    /// User-flagged favorite image paths (for quick filtering & batch export).
+    pub favorites: Vec<String>,
+    /// Slideshow advance interval in seconds (1.0..=30.0).
+    pub slideshow_interval_secs: f32,
+    /// Active folder sort order.
+    pub sort_order: SortOrder,
 }
 
 impl Default for AppSettings {
@@ -193,6 +262,47 @@ impl Default for AppSettings {
             transparency_backdrop: TransparencyBackdrop::None,
             checker_cell_size: 12.0,
             show_transparent_bounds: false,
+            auto_check_updates: true,
+            inspector: InspectorConfig::default(),
+            recent_files: Vec::new(),
+            favorites: Vec::new(),
+            slideshow_interval_secs: 4.0,
+            sort_order: SortOrder::NameAsc,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Records a successfully opened disk image path at the top of the recent files list (max 6).
+    pub fn record_recent_file(&mut self, path: &std::path::Path) {
+        let s = path.display().to_string();
+        if s.is_empty() || s.starts_with("sample://") || s.starts_with("clipboard://") {
+            return;
+        }
+        self.recent_files.retain(|existing| !existing.eq_ignore_ascii_case(&s));
+        self.recent_files.insert(0, s);
+        if self.recent_files.len() > 6 {
+            self.recent_files.truncate(6);
+        }
+    }
+
+    pub fn is_favorite(&self, path: &std::path::Path) -> bool {
+        let s = path.display().to_string();
+        self.favorites.iter().any(|f| f.eq_ignore_ascii_case(&s))
+    }
+
+    pub fn toggle_favorite(&mut self, path: &std::path::Path) -> bool {
+        let s = path.display().to_string();
+        if let Some(pos) = self
+            .favorites
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&s))
+        {
+            self.favorites.remove(pos);
+            false
+        } else {
+            self.favorites.push(s);
+            true
         }
     }
 }
@@ -259,6 +369,13 @@ mod tests {
             transparency_backdrop: TransparencyBackdrop::Light,
             checker_cell_size: 16.0,
             show_transparent_bounds: true,
+            inspector: InspectorConfig {
+                width: 420.0,
+                compact: true,
+                show_exif: false,
+                open_engine: false,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let encoded = toml::to_string_pretty(&s).expect("serialize settings");
@@ -269,5 +386,40 @@ mod tests {
         assert_eq!(decoded.transparency_backdrop, TransparencyBackdrop::Light);
         assert!((decoded.checker_cell_size - 16.0).abs() < 1e-4);
         assert!(decoded.show_transparent_bounds);
+        assert!((decoded.inspector.width - 420.0).abs() < 1e-4);
+        assert!(decoded.inspector.compact);
+        assert!(!decoded.inspector.show_exif);
+        assert!(!decoded.inspector.open_engine);
+    }
+
+    #[test]
+    fn recent_files_deduplicates_bounds_and_ignores_synthetic_uris() {
+        let mut s = AppSettings::default();
+        s.record_recent_file(std::path::Path::new("sample://demo.png"));
+        s.record_recent_file(std::path::Path::new("clipboard://Clipboard_1.png"));
+        assert!(s.recent_files.is_empty());
+
+        for i in 0..10 {
+            s.record_recent_file(std::path::Path::new(&format!("C:/photos/img_{i}.png")));
+        }
+        assert_eq!(s.recent_files.len(), 6);
+        assert_eq!(s.recent_files[0], "C:/photos/img_9.png");
+        s.record_recent_file(std::path::Path::new("C:/photos/img_5.png"));
+        assert_eq!(s.recent_files.len(), 6);
+        assert_eq!(s.recent_files[0], "C:/photos/img_5.png");
+    }
+
+    #[test]
+    fn favorites_toggle_and_corrupt_toml_falls_back_safely() {
+        let mut s = AppSettings::default();
+        let p = std::path::Path::new("C:/photos/best.jpg");
+        assert!(!s.is_favorite(p));
+        assert!(s.toggle_favorite(p));
+        assert!(s.is_favorite(p));
+        assert!(!s.toggle_favorite(p));
+        assert!(!s.is_favorite(p));
+
+        let fallback: AppSettings = toml::from_str("not valid [[[ toml").unwrap_or_default();
+        assert_eq!(fallback.ui_version, 2);
     }
 }

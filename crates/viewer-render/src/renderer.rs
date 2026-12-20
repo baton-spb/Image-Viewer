@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use thiserror::Error;
-use viewer_core::{AmbientPalette, DecodedImage, SamplingFilter, TransparencyBackdrop};
+use viewer_core::{AmbientPalette, ColorGrade, DecodedImage, SamplingFilter, TransparencyBackdrop};
 
 use crate::texture_cache::{GpuTextureCache, MipmapGenerator};
 
@@ -44,6 +44,11 @@ pub struct SceneRenderParams<'a> {
     pub transparency_backdrop: TransparencyBackdrop,
     pub checker_cell_size: f32,
     pub show_transparent_bounds: bool,
+    pub color_grade: ColorGrade,
+    /// Optional second image rendered on the right side of the Split Compare curtain.
+    pub compare_path: Option<&'a Path>,
+    /// Physical pixel X coordinate of the Split Compare vertical divider (when `compare_path` is `Some`).
+    pub compare_split_x_px: Option<u32>,
 }
 
 #[repr(C)]
@@ -72,6 +77,18 @@ struct ImageUniforms {
     is_light: f32,
     transparency_mode: u32,
     checker_cell_px: f32,
+    grade_a: [f32; 4],
+    grade_b: [f32; 4],
+}
+
+/// Maximum independent image/tile draw calls per frame backed by dynamic uniform offsets.
+const MAX_IMAGE_DRAWS_PER_FRAME: u32 = 64;
+
+/// Computes the byte stride between dynamic uniform slots respecting `min_alignment`.
+#[inline]
+fn aligned_uniform_stride(item_size: u64, min_alignment: u32) -> u64 {
+    let align = u64::from(min_alignment.max(256));
+    item_size.div_ceil(align) * align
 }
 
 pub struct GpuRenderer {
@@ -88,6 +105,7 @@ pub struct GpuRenderer {
 
     image_pipeline: wgpu::RenderPipeline,
     image_uniform_buf: wgpu::Buffer,
+    image_uniform_stride: u64,
     image_uniform_bg: wgpu::BindGroup,
     image_tex_bgl: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
@@ -285,6 +303,12 @@ impl GpuRenderer {
         });
 
         // --- Image Resampling Pipeline ---
+        let image_uniform_size = std::mem::size_of::<ImageUniforms>() as u64;
+        let image_uniform_stride = aligned_uniform_stride(
+            image_uniform_size,
+            device.limits().min_uniform_buffer_offset_alignment,
+        );
+
         let image_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("image-uniform-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -292,8 +316,8 @@ impl GpuRenderer {
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(image_uniform_size),
                 },
                 count: None,
             }],
@@ -328,8 +352,8 @@ impl GpuRenderer {
         });
 
         let image_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("image-uniforms"),
-            size: std::mem::size_of::<ImageUniforms>() as u64,
+            label: Some("image-uniforms-dynamic"),
+            size: image_uniform_stride * u64::from(MAX_IMAGE_DRAWS_PER_FRAME),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -339,7 +363,11 @@ impl GpuRenderer {
             layout: &image_uniform_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: image_uniform_buf.as_entire_binding(),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &image_uniform_buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(image_uniform_size),
+                }),
             }],
         });
 
@@ -409,6 +437,7 @@ impl GpuRenderer {
             ambient_bind_group,
             image_pipeline,
             image_uniform_buf,
+            image_uniform_stride,
             image_uniform_bg,
             image_tex_bgl,
             linear_sampler,
@@ -550,20 +579,99 @@ impl GpuRenderer {
             pass.draw(0..3, 0..1);
         }
 
-        // Pass 2: Active GPU image (supports single texture or tiled ultra-high-res images)
+        // Pass 2: Active GPU image (supports single texture, tiled ultra-high-res, and Split Compare!)
         let Some(active_path) = params.active_path else {
             return;
         };
-        let Some(gpu_entry) = self.l1_cache.get(active_path) else {
+
+        let vw_u = params.viewport_width.max(1);
+        let vh_u = params.viewport_height.max(1);
+        let mut uniform_slot: u32 = 0;
+
+        if let (Some(cmp_path), Some(split_x)) = (params.compare_path, params.compare_split_x_px) {
+            let sx = split_x.min(vw_u);
+            if sx > 0 {
+                self.draw_cached_image_clipped(
+                    encoder,
+                    target_view,
+                    active_path,
+                    params,
+                    params.color_grade,
+                    [0, 0, sx, vh_u],
+                    None,
+                    &mut uniform_slot,
+                );
+            }
+            let right_w = vw_u.saturating_sub(sx);
+            if right_w > 0 {
+                // Match Image B's visual footprint to Image A when dimensions differ
+                let fit_ref_size = self
+                    .l1_cache
+                    .get(active_path)
+                    .map(|e| (e.width as f32, e.height as f32));
+                self.draw_cached_image_clipped(
+                    encoder,
+                    target_view,
+                    cmp_path,
+                    params,
+                    ColorGrade::default(),
+                    [sx, 0, right_w, vh_u],
+                    fit_ref_size,
+                    &mut uniform_slot,
+                );
+            }
+        } else {
+            self.draw_cached_image_clipped(
+                encoder,
+                target_view,
+                active_path,
+                params,
+                params.color_grade,
+                [0, 0, vw_u, vh_u],
+                None,
+                &mut uniform_slot,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cached_image_clipped(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        image_path: &Path,
+        params: &SceneRenderParams<'_>,
+        grade: ColorGrade,
+        scissor: [u32; 4],
+        reference_dims: Option<(f32, f32)>,
+        uniform_slot: &mut u32,
+    ) {
+        let Some(gpu_entry) = self.l1_cache.get(image_path) else {
             return;
         };
 
+        let vw = params.viewport_width.max(1) as f32;
+        let vh = params.viewport_height.max(1) as f32;
         let rot = params.quarter_turns_cw % 4;
         let flip_flags = u32::from(params.flip_horizontal)
             | (u32::from(params.flip_vertical) << 1)
             | (u32::from(params.show_transparent_bounds) << 2);
         let full_w = gpu_entry.width as f32;
         let full_h = gpu_entry.height as f32;
+
+        // When comparing two images of different pixel dimensions, scale Image B smoothly
+        // to match Image A's bounding footprint so the split curtain aligns visually!
+        let scale_adjust = if let Some((ref_w, ref_h)) = reference_dims {
+            if full_w > 0.0 && full_h > 0.0 {
+                (ref_w / full_w).min(ref_h / full_h)
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let eff_zoom = params.zoom_scale * scale_adjust;
+
         let (disp_full_w, disp_full_h) = if rot % 2 == 1 {
             (full_h, full_w)
         } else {
@@ -572,9 +680,12 @@ impl GpuRenderer {
 
         for tile in &gpu_entry.tiles {
             let (tile_disp_w, tile_disp_h, tile_offset_px) = if gpu_entry.tiles.len() == 1 {
-                (disp_full_w * params.zoom_scale, disp_full_h * params.zoom_scale, [0.0f32, 0.0f32])
+                (
+                    disp_full_w * eff_zoom,
+                    disp_full_h * eff_zoom,
+                    [0.0f32, 0.0f32],
+                )
             } else {
-                // Compute tile center offset in display space relative to full image center
                 let cx = tile.origin_x as f32 + tile.width as f32 * 0.5 - full_w * 0.5;
                 let cy = tile.origin_y as f32 + tile.height as f32 * 0.5 - full_h * 0.5;
                 let (rx, ry) = match rot {
@@ -591,27 +702,27 @@ impl GpuRenderer {
                     (tile.width as f32, tile.height as f32)
                 };
                 (
-                    tw * params.zoom_scale,
-                    th * params.zoom_scale,
-                    [fx * params.zoom_scale, fy * params.zoom_scale],
+                    tw * eff_zoom,
+                    th * eff_zoom,
+                    [fx * eff_zoom, fy * eff_zoom],
                 )
             };
 
             let center_x_px = params.pan_px[0] + tile_offset_px[0];
             let center_y_px = params.pan_px[1] + tile_offset_px[1];
 
-            let center_ndc = [
-                (center_x_px / (vw * 0.5)),
-                -(center_y_px / (vh * 0.5)),
-            ];
+            let center_ndc = [(center_x_px / (vw * 0.5)), -(center_y_px / (vh * 0.5))];
             let half_size_ndc = [tile_disp_w / vw, tile_disp_h / vh];
 
             let img_u = ImageUniforms {
                 center_ndc,
                 half_size_ndc,
                 tex_size: [tile.width as f32, tile.height as f32],
-                inv_tex_size: [1.0 / tile.width.max(1) as f32, 1.0 / tile.height.max(1) as f32],
-                screen_scale: params.zoom_scale,
+                inv_tex_size: [
+                    1.0 / tile.width.max(1) as f32,
+                    1.0 / tile.height.max(1) as f32,
+                ],
+                screen_scale: eff_zoom,
                 filter_mode: params.filter.shader_mode(),
                 rotation_steps: u32::from(rot),
                 flip_flags,
@@ -619,9 +730,24 @@ impl GpuRenderer {
                 is_light: if params.is_light_theme { 1.0 } else { 0.0 },
                 transparency_mode: params.transparency_backdrop.shader_mode(),
                 checker_cell_px: params.checker_cell_size.clamp(6.0, 36.0),
+                grade_a: [
+                    grade.exposure,
+                    grade.contrast,
+                    grade.saturation,
+                    grade.temperature,
+                ],
+                grade_b: [grade.sharpness, 0.0, 0.0, 0.0],
             };
-            self.queue
-                .write_buffer(&self.image_uniform_buf, 0, bytemuck::bytes_of(&img_u));
+            let slot = (*uniform_slot).min(MAX_IMAGE_DRAWS_PER_FRAME - 1);
+            *uniform_slot = uniform_slot.saturating_add(1);
+            let byte_offset = u64::from(slot) * self.image_uniform_stride;
+            let dynamic_offset = byte_offset as u32;
+
+            self.queue.write_buffer(
+                &self.image_uniform_buf,
+                byte_offset,
+                bytemuck::bytes_of(&img_u),
+            );
 
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("image-tile-pass"),
@@ -637,8 +763,9 @@ impl GpuRenderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
+            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
             pass.set_pipeline(&self.image_pipeline);
-            pass.set_bind_group(0, &self.image_uniform_bg, &[]);
+            pass.set_bind_group(0, &self.image_uniform_bg, &[dynamic_offset]);
             pass.set_bind_group(1, &tile.bind_group, &[]);
             pass.draw(0..6, 0..1);
         }
@@ -770,5 +897,20 @@ impl GpuRenderer {
             .map_err(|e| RenderError::Capture(e.to_string()))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_uniform_stride_respects_gpu_alignment_and_size() {
+        let sz = std::mem::size_of::<ImageUniforms>() as u64;
+        assert!(sz <= 256);
+        assert_eq!(aligned_uniform_stride(sz, 256), 256);
+        assert_eq!(aligned_uniform_stride(sz, 64), 256);
+        assert_eq!(aligned_uniform_stride(sz, 512), 512);
+        assert_eq!(aligned_uniform_stride(300, 256), 512);
     }
 }

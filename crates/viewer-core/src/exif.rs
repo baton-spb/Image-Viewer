@@ -154,9 +154,17 @@ pub struct ExifMetadata {
     pub exposure_time: Option<String>,
     pub f_number: Option<String>,
     pub focal_length: Option<String>,
+    pub focal_length_35mm: Option<String>,
+    pub exposure_bias: Option<String>,
+    pub metering_mode: Option<String>,
+    pub flash: Option<String>,
+    pub white_balance: Option<String>,
     pub date_taken: Option<String>,
     pub color_space: Option<String>,
     pub software: Option<String>,
+    pub artist: Option<String>,
+    pub copyright: Option<String>,
+    pub gps_coords: Option<(f64, f64)>,
 }
 
 impl ExifMetadata {
@@ -174,6 +182,34 @@ impl ExifMetadata {
             (None, None) => None,
         }
     }
+
+    pub fn gps_display(&self) -> Option<String> {
+        let (lat, lon) = self.gps_coords?;
+        let lat_dir = if lat >= 0.0 { 'N' } else { 'S' };
+        let lon_dir = if lon >= 0.0 { 'E' } else { 'W' };
+        Some(format!(
+            "{:.4}° {lat_dir}, {:.4}° {lon_dir}",
+            lat.abs(),
+            lon.abs()
+        ))
+    }
+}
+
+fn parse_gps_dms(value: &Value, negative: bool) -> Option<f64> {
+    let Value::Rational(v) = value else {
+        return None;
+    };
+    if v.len() < 3 || v[0].denom == 0 || v[1].denom == 0 || v[2].denom == 0 {
+        return None;
+    }
+    let deg = v[0].to_f64();
+    let min = v[1].to_f64();
+    let sec = v[2].to_f64();
+    let decimal = deg + min / 60.0 + sec / 3600.0;
+    if !decimal.is_finite() {
+        return None;
+    }
+    Some(if negative { -decimal } else { decimal })
 }
 
 /// Parses EXIF tags from raw file bytes without blocking or failing on missing EXIF.
@@ -249,18 +285,94 @@ pub fn parse_exif_from_bytes(bytes: &[u8]) -> ExifMetadata {
             other => format!("EXIF CS ({other})"),
         });
 
+    let focal_length_35mm = exif
+        .get_field(Tag::FocalLengthIn35mmFilm, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .filter(|&v| v > 0)
+        .map(|v| format!("{v} mm"));
+
+    let exposure_bias = exif
+        .get_field(Tag::ExposureBiasValue, In::PRIMARY)
+        .and_then(|f| match &f.value {
+            Value::SRational(v) if !v.is_empty() && v[0].denom != 0 => {
+                let ev = v[0].to_f64();
+                if ev.abs() < 0.01 {
+                    Some("0 EV".to_owned())
+                } else {
+                    Some(format!("{ev:+.1} EV"))
+                }
+            }
+            _ => None,
+        });
+
+    let metering_mode = exif
+        .get_field(Tag::MeteringMode, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .and_then(|v| match v {
+            1 => Some("Average"),
+            2 => Some("Center-Weighted"),
+            3 => Some("Spot"),
+            4 => Some("Multi-Spot"),
+            5 => Some("Matrix / Pattern"),
+            6 => Some("Partial"),
+            _ => None,
+        })
+        .map(str::to_owned);
+
+    let flash = exif
+        .get_field(Tag::Flash, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .map(|v| {
+            if (v & 0x1) != 0 {
+                "Fired".to_owned()
+            } else {
+                "Off".to_owned()
+            }
+        });
+
+    let white_balance = exif
+        .get_field(Tag::WhiteBalance, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .map(|v| match v {
+            0 => "Auto".to_owned(),
+            1 => "Manual".to_owned(),
+            other => format!("WB ({other})"),
+        });
+
+    let gps_coords = (|| -> Option<(f64, f64)> {
+        let lat_f = exif.get_field(Tag::GPSLatitude, In::PRIMARY)?;
+        let lon_f = exif.get_field(Tag::GPSLongitude, In::PRIMARY)?;
+        let lat_neg = get_str(Tag::GPSLatitudeRef)
+            .is_some_and(|r| r.eq_ignore_ascii_case("S"));
+        let lon_neg = get_str(Tag::GPSLongitudeRef)
+            .is_some_and(|r| r.eq_ignore_ascii_case("W"));
+        let lat = parse_gps_dms(&lat_f.value, lat_neg)?;
+        let lon = parse_gps_dms(&lon_f.value, lon_neg)?;
+        Some((lat, lon))
+    })();
+
+    let non_empty = |tag: Tag| get_str(tag).filter(|s| !s.is_empty());
+
     ExifMetadata {
         orientation,
-        camera_make: get_str(Tag::Make),
-        camera_model: get_str(Tag::Model),
-        lens_model: get_str(Tag::LensModel),
+        camera_make: non_empty(Tag::Make),
+        camera_model: non_empty(Tag::Model),
+        lens_model: non_empty(Tag::LensModel),
         iso,
         exposure_time,
         f_number,
         focal_length,
-        date_taken: get_str(Tag::DateTimeOriginal).or_else(|| get_str(Tag::DateTime)),
+        focal_length_35mm,
+        exposure_bias,
+        metering_mode,
+        flash,
+        white_balance,
+        date_taken: non_empty(Tag::DateTimeOriginal).or_else(|| non_empty(Tag::DateTime)),
         color_space,
-        software: get_str(Tag::Software),
+        software: non_empty(Tag::Software),
+        artist: non_empty(Tag::Artist),
+        copyright: non_empty(Tag::Copyright),
+        gps_coords,
     }
 }
 

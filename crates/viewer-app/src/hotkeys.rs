@@ -60,13 +60,43 @@ pub const HOTKEY_BINDINGS: &[HotkeyBinding] = &[
     },
     HotkeyBinding {
         category: "Transform",
+        keys: "Ctrl+Z / Ctrl+Y",
+        description: "Undo / Redo image edits",
+    },
+    HotkeyBinding {
+        category: "Transform",
         keys: "E",
         description: "Quick crop & rotate export copy",
     },
     HotkeyBinding {
         category: "Actions",
-        keys: "Ctrl+C / Ctrl+Shift+C",
-        description: "Copy image / copy full file path",
+        keys: "Ctrl+C / Ctrl+V",
+        description: "Copy image / paste image from clipboard",
+    },
+    HotkeyBinding {
+        category: "Actions",
+        keys: "Ctrl+Shift+C",
+        description: "Copy full file path",
+    },
+    HotkeyBinding {
+        category: "Actions",
+        keys: "Ctrl+S / Ctrl+W",
+        description: "Save copy / close current image",
+    },
+    HotkeyBinding {
+        category: "Actions",
+        keys: "Ctrl+Shift+S",
+        description: "Resize & convert / compress copy",
+    },
+    HotkeyBinding {
+        category: "Actions",
+        keys: "A / D",
+        description: "Color grading panel / annotate & privacy blur",
+    },
+    HotkeyBinding {
+        category: "Actions",
+        keys: "P",
+        description: "Toggle Favorite / Pick flag on current image",
     },
     HotkeyBinding {
         category: "Actions",
@@ -87,6 +117,21 @@ pub const HOTKEY_BINDINGS: &[HotkeyBinding] = &[
         category: "Interface",
         keys: "I",
         description: "Toggle Inspector & Histogram drawer",
+    },
+    HotkeyBinding {
+        category: "Interface",
+        keys: "K",
+        description: "Toggle Eyedropper color picker & pixel loupe",
+    },
+    HotkeyBinding {
+        category: "Interface",
+        keys: "G / M",
+        description: "Folder Grid Gallery / Split Before-After Compare",
+    },
+    HotkeyBinding {
+        category: "Interface",
+        keys: "F5 / Ctrl+T",
+        description: "Slideshow / Pin window Always on Top",
     },
     HotkeyBinding {
         category: "Interface",

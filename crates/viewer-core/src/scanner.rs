@@ -2,6 +2,18 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+/// Sorting mode for folder gallery & navigation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SortOrder {
+    #[default]
+    NameAsc,
+    NameDesc,
+    ModifiedDesc,
+    SizeDesc,
+}
+
 /// Supported image formats recognized by the scanner and decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImageFormatKind {
@@ -13,6 +25,10 @@ pub enum ImageFormatKind {
     Tiff,
     Ico,
     Svg,
+    Tga,
+    Hdr,
+    Pnm,
+    Raw,
     Avif,
     Heif,
 }
@@ -40,6 +56,26 @@ impl ImageFormatKind {
             Some(Self::Ico)
         } else if ext.eq_ignore_ascii_case("svg") || ext.eq_ignore_ascii_case("svgz") {
             Some(Self::Svg)
+        } else if ext.eq_ignore_ascii_case("tga") {
+            Some(Self::Tga)
+        } else if ext.eq_ignore_ascii_case("hdr") {
+            Some(Self::Hdr)
+        } else if ext.eq_ignore_ascii_case("ppm")
+            || ext.eq_ignore_ascii_case("pgm")
+            || ext.eq_ignore_ascii_case("pbm")
+            || ext.eq_ignore_ascii_case("pnm")
+        {
+            Some(Self::Pnm)
+        } else if ext.eq_ignore_ascii_case("dng")
+            || ext.eq_ignore_ascii_case("cr2")
+            || ext.eq_ignore_ascii_case("nef")
+            || ext.eq_ignore_ascii_case("arw")
+            || ext.eq_ignore_ascii_case("raf")
+            || ext.eq_ignore_ascii_case("orf")
+            || ext.eq_ignore_ascii_case("rw2")
+            || ext.eq_ignore_ascii_case("pef")
+        {
+            Some(Self::Raw)
         } else if ext.eq_ignore_ascii_case("avif") {
             Some(Self::Avif)
         } else if ext.eq_ignore_ascii_case("heif") || ext.eq_ignore_ascii_case("heic") {
@@ -64,12 +100,16 @@ impl ImageFormatKind {
             Self::Tiff => "TIFF",
             Self::Ico => "ICO",
             Self::Svg => "SVG",
+            Self::Tga => "TGA",
+            Self::Hdr => "HDR",
+            Self::Pnm => "PNM",
+            Self::Raw => "RAW",
             Self::Avif => "AVIF",
             Self::Heif => "HEIF",
         }
     }
 
-    /// Whether decoding is compiled into the current build.
+    /// Whether decoding (full or embedded camera preview) is compiled into the current build.
     pub fn is_supported_in_build(self) -> bool {
         match self {
             Self::Png
@@ -79,7 +119,11 @@ impl ImageFormatKind {
             | Self::Bmp
             | Self::Tiff
             | Self::Ico
-            | Self::Svg => true,
+            | Self::Svg
+            | Self::Tga
+            | Self::Hdr
+            | Self::Pnm
+            | Self::Raw => true,
             Self::Avif => cfg!(feature = "avif"),
             Self::Heif => false,
         }
@@ -93,8 +137,45 @@ pub struct ImageEntry {
     pub file_name: String,
     pub format: ImageFormatKind,
     pub file_size: u64,
+    pub modified_unix_secs: Option<u64>,
     /// Optional synthetic sample index when running in built-in sample gallery mode.
     pub sample_id: Option<usize>,
+}
+
+impl ImageEntry {
+    /// Returns `true` when this entry was pasted directly from the system clipboard in memory.
+    pub fn is_clipboard(&self) -> bool {
+        self.path
+            .to_str()
+            .is_some_and(|s| s.starts_with("clipboard://"))
+    }
+}
+
+/// Sorts folder entries in-place according to `order`.
+pub fn sort_entries(entries: &mut [ImageEntry], order: SortOrder) {
+    match order {
+        SortOrder::NameAsc => {
+            entries.sort_unstable_by(|a, b| natural_cmp(&a.file_name, &b.file_name));
+        }
+        SortOrder::NameDesc => {
+            entries.sort_unstable_by(|a, b| natural_cmp(&b.file_name, &a.file_name));
+        }
+        SortOrder::ModifiedDesc => {
+            entries.sort_unstable_by(|a, b| {
+                b.modified_unix_secs
+                    .unwrap_or(0)
+                    .cmp(&a.modified_unix_secs.unwrap_or(0))
+                    .then_with(|| natural_cmp(&a.file_name, &b.file_name))
+            });
+        }
+        SortOrder::SizeDesc => {
+            entries.sort_unstable_by(|a, b| {
+                b.file_size
+                    .cmp(&a.file_size)
+                    .then_with(|| natural_cmp(&a.file_name, &b.file_name))
+            });
+        }
+    }
 }
 
 /// Result of scanning a folder or single file target.
@@ -138,11 +219,17 @@ pub fn scan_target(target: &Path) -> FolderScan {
                 continue;
             }
             let file_name = file_name_os.to_string_lossy().into_owned();
+            let modified_unix_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
             entries.push(ImageEntry {
                 path,
                 file_name,
                 format,
                 file_size: meta.len(),
+                modified_unix_secs,
                 sample_id: None,
             });
         }
@@ -266,6 +353,51 @@ mod tests {
         assert_eq!(ImageFormatKind::from_extension("tiff"), Some(ImageFormatKind::Tiff));
         assert_eq!(ImageFormatKind::from_extension("ico"), Some(ImageFormatKind::Ico));
         assert_eq!(ImageFormatKind::from_extension("svg"), Some(ImageFormatKind::Svg));
+        assert_eq!(ImageFormatKind::from_extension("tga"), Some(ImageFormatKind::Tga));
+        assert_eq!(ImageFormatKind::from_extension("hdr"), Some(ImageFormatKind::Hdr));
+        assert_eq!(ImageFormatKind::from_extension("ppm"), Some(ImageFormatKind::Pnm));
+        assert_eq!(ImageFormatKind::from_extension("DNG"), Some(ImageFormatKind::Raw));
+        assert_eq!(ImageFormatKind::from_extension("cr2"), Some(ImageFormatKind::Raw));
+        assert_eq!(ImageFormatKind::from_extension("nef"), Some(ImageFormatKind::Raw));
+        assert_eq!(ImageFormatKind::from_extension("arw"), Some(ImageFormatKind::Raw));
         assert_eq!(ImageFormatKind::from_extension("txt"), None);
+    }
+
+    #[test]
+    fn sort_entries_orders_by_name_date_and_size() {
+        let mut entries = vec![
+            ImageEntry {
+                path: PathBuf::from("b.png"),
+                file_name: "b.png".to_owned(),
+                format: ImageFormatKind::Png,
+                file_size: 100,
+                modified_unix_secs: Some(300),
+                sample_id: None,
+            },
+            ImageEntry {
+                path: PathBuf::from("a.png"),
+                file_name: "a.png".to_owned(),
+                format: ImageFormatKind::Png,
+                file_size: 900,
+                modified_unix_secs: Some(100),
+                sample_id: None,
+            },
+            ImageEntry {
+                path: PathBuf::from("c.png"),
+                file_name: "c.png".to_owned(),
+                format: ImageFormatKind::Png,
+                file_size: 500,
+                modified_unix_secs: Some(200),
+                sample_id: None,
+            },
+        ];
+        sort_entries(&mut entries, SortOrder::NameAsc);
+        assert_eq!(entries[0].file_name, "a.png");
+        sort_entries(&mut entries, SortOrder::NameDesc);
+        assert_eq!(entries[0].file_name, "c.png");
+        sort_entries(&mut entries, SortOrder::ModifiedDesc);
+        assert_eq!(entries[0].file_name, "b.png");
+        sort_entries(&mut entries, SortOrder::SizeDesc);
+        assert_eq!(entries[0].file_name, "a.png");
     }
 }

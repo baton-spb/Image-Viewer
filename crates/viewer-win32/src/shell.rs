@@ -13,6 +13,8 @@ pub enum Win32Error {
     Clipboard(String),
     #[error("File association registry error: {0}")]
     Registry(String),
+    #[error("Network error: {0}")]
+    Http(String),
 }
 
 /// Moves a file safely into the Windows Recycle Bin (`FOF_ALLOWUNDO`) so the user can restore it.

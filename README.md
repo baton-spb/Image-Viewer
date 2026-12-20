@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="crates/viewer-app/assets/logo.svg" alt="Image-Viewer Logo" width="112" height="112" />
+  <img src="crates/viewer-app/assets/logo-github.jpg" alt="Image-Viewer Logo" width="112" height="112" />
 </p>
 
 <h1 align="center">Image-Viewer</h1>
@@ -30,16 +30,19 @@
   - **Dark Glass**, **Light Frosted**, and **Auto (Windows System Theme)** themes with smooth auto-hiding HUD and Reduced Motion respect.
   - **5 built-in languages** (Auto-detect, Русский, English, Deutsch, Español, Français).
   - **Transparent PNG / SVG / WebP Studio:** clean floating canvas by default (no harsh checkerboard), plus one-click bottom-left backdrop swatches (Clean, Subtle Grid, Light, Dark, Neutral Gray) and optional thin canvas outline (`T`).
-  - **Interactive On-Canvas Crop Tool (`E`):** drag corners/edges or draw directly with the mouse, lock aspect ratios (`Free`, `1:1`, `4:3`, `16:9`, `3:2`), copy cropped selection to clipboard, or save a non-destructive copy (`PNG / JPG / WebP`).
-  - **Inspector & Live Histogram (`I`):** file metadata, EXIF (camera, lens, ISO, shutter, aperture), color profile, and RGB / Luminance histogram.
+  - **Interactive On-Canvas Crop Tool (`E`) & Annotations / Privacy Blur (`D`):** drag corners/edges or draw directly with the mouse, lock aspect ratios (`Free`, `1:1`, `4:3`, `16:9`, `3:2`), draw arrows/rectangles/highlights/freehand strokes or live opaque pixel-mosaic Privacy Blur, copy directly to clipboard, or save a non-destructive copy (`PNG / JPG / WebP`).
+  - **Live GPU Color Grading (`A`), Split Before/After Compare (`M`) & Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`):** adjust Exposure, Contrast, Saturation, Temperature, and Sharpness in real time on the GPU, drag the Before/After or Two-Files split curtain, and undo/redo any visual edit cleanly.
+  - **Studio Inspector (`I`), Expanded Histogram & Eyedropper (`K`):** resizable, hideable, and customizable right panel with interactive Lin/Log RGB/Luma histogram (hover scrub + range selection), 9×9 pixel loupe eyedropper with color pinning & HEX/RGB/HSL/CMYK copy, dominant palette, EXIF/GPS/SHA-256 metadata, and live engine telemetry.
+  - **Folder Grid Gallery (`G`), Slideshow (`F5`), Clipboard Paste (`Ctrl+V`) & Resize/Compress (`Ctrl+Shift+S`):** browse entire folders with search, sorting, favorites (`P`), and batch export; paste screenshots straight from clipboard; export resized/compressed copies with live file-size estimation; and keep folders live-synced automatically.
+  - **In-App Auto-Updater:** check for new GitHub Releases automatically or on demand and update in place with verified SHA-256 checksums.
 - **Native Windows Integration:**
-  - CLI file/folder opening and drag-and-drop.
-  - Safe Recycle Bin deletion (`SHFileOperationW`), Reveal in Explorer, Rename (`F2`), and Clipboard image/path copy.
+  - CLI file/folder opening, Always-on-Top (`Ctrl+T`), Recent Files on the Welcome screen, and drag-and-drop.
+  - Safe Recycle Bin deletion (`SHFileOperationW`), Reveal in Explorer, Rename (`F2`), and Clipboard image/path copy & paste.
   - Per-user Windows **Open with** registration (no Administrator rights required).
 
 ## Supported Formats
 
-`PNG` · `JPEG` · `WebP` (static & animated) · `GIF` (animated) · `SVG` (vector rasterization) · `BMP` · `TIFF` · `ICO` · `AVIF` (optional `--features avif`)
+`PNG` · `JPEG` · `WebP` (static & animated) · `GIF` (animated, frame-step & PNG export) · `SVG` (vector rasterization) · `BMP` · `TIFF` · `ICO` · `TGA` · `HDR` · `PNM` · Camera RAW previews (`DNG` / `CR2` / `NEF` / `ARW` / `RAF` / `ORF` / `RW2`) · `AVIF` (optional `--features avif`)
 
 ## Download
 
@@ -64,14 +67,20 @@ All release files include verified `SHA256SUMS.txt` checksums.
 | `1` / `2` | Actual pixels (`1:1`) / Fill viewport |
 | `[` / `]` | Rotate 90° CCW / CW (non-destructive) |
 | `H` / `V` | Flip horizontal / vertical |
-| `E` | Interactive on-canvas crop & export |
-| `T` | Cycle transparent PNG/SVG backdrop |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo image edits |
+| `E` / `D` | Interactive Crop / Annotations & Privacy Blur |
+| `A` / `M` | Live GPU Color Grading / Split Before-After Compare |
+| `K` / `G` | Studio Eyedropper / Folder Grid Gallery |
+| `P` / `F5` | Toggle Favorite / Slideshow |
+| `T` / `Ctrl+T` | Cycle transparent PNG backdrop / Always on Top |
 | `I` / `B` | Toggle Inspector & Histogram / Filmstrip |
-| `Ctrl+C` / `Ctrl+Shift+C` | Copy image / copy full path |
+| `Ctrl+C` / `Ctrl+V` | Copy image / Paste image from clipboard |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save copy / Resize & Compress export |
+| `Ctrl+W` / `Ctrl+Shift+C` | Close current image / Copy full path |
 | `Ctrl+E` / `F2` / `Del` | Reveal in Explorer / Rename / Move to Recycle Bin |
-| `S` / `,` | Open Settings |
+| `S` / `,` | Open Settings (searchable & collapsible) |
 | `F` / `F11` | Fullscreen mode |
-| `Space` | Play / pause GIF or WebP animation |
+| `Space` / `,` / `.` | Play/pause & frame-step GIF or WebP animation |
 | `?` / `F1` | Show shortcuts overlay |
 
 ## Windows File Associations
