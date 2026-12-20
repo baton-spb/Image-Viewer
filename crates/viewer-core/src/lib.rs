@@ -18,7 +18,7 @@ pub use cache::{CacheStats, LruByteCache};
 pub use color::ColorProfileInfo;
 pub use decoder::{
     AmbientPalette, DecodedFrame, DecodedImage, HistogramData, ThumbnailImage,
-    rasterize_svg_icon_rgba,
+    build_branded_icon_rgba, encode_svg_to_ico, rasterize_svg_icon_rgba,
 };
 pub use error::{CoreError, CoreResult};
 pub use exif::{ExifMetadata, ExifOrientation};

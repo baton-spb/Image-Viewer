@@ -5,6 +5,12 @@ All notable changes to **Image-Viewer** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-20
+
+### Fixed
+- Embedded multi-resolution Windows `.ico` (16–256 px, rasterized from the vector SVG logo) and PE VersionInfo directly into `Image-Viewer.exe`, Inno Setup installer, and WiX MSI installer so Explorer, desktop shortcuts, Start Menu, and Add/Remove Programs display the custom app icon.
+- Eliminated the white/black startup screen flash on Windows by replacing the default Win32 white window brush with a matching Neo Glass tone and keeping the window hidden until the initial GPU frame is rendered and presented.
+
 ## [1.0.0] - 2026-12-20
 
 ### Added

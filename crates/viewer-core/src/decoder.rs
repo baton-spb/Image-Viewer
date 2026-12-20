@@ -654,6 +654,101 @@ pub fn rasterize_svg_icon_rgba(svg_bytes: &[u8], size: u32) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
+/// Renders an embedded vector SVG logo inside a crisp rounded frosted light tile at `size × size`,
+/// ensuring high contrast on both dark and light Windows taskbars, desktop wallpapers, and Explorer.
+pub fn build_branded_icon_rgba(svg_bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    let size = size.clamp(16, 512);
+    let inner_size = ((size as f32 * 0.8125).round() as u32).max(12);
+    let offset = (size - inner_size) / 2;
+    let icon_rgba = rasterize_svg_icon_rgba(svg_bytes, inner_size)?;
+
+    let mut canvas = vec![0u8; (size * size * 4) as usize];
+    let radius = size as f32 * 0.22;
+    let half = size as f32 * 0.5;
+
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5 - half;
+            let py = y as f32 + 0.5 - half;
+            let qx = px.abs() - (half - radius - 0.8);
+            let qy = py.abs() - (half - radius - 0.8);
+            let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let mut r = 246.0_f32;
+            let mut g = 249.0_f32;
+            let mut b = 252.0_f32;
+
+            if x >= offset
+                && x < offset + inner_size
+                && y >= offset
+                && y < offset + inner_size
+            {
+                let src_idx = (((y - offset) * inner_size + (x - offset)) * 4) as usize;
+                let a = f32::from(icon_rgba[src_idx + 3]) / 255.0;
+                r = r * (1.0 - a) + f32::from(icon_rgba[src_idx]) * a;
+                g = g * (1.0 - a) + f32::from(icon_rgba[src_idx + 1]) * a;
+                b = b * (1.0 - a) + f32::from(icon_rgba[src_idx + 2]) * a;
+            }
+            let idx = ((y * size + x) * 4) as usize;
+            canvas[idx] = r.round() as u8;
+            canvas[idx + 1] = g.round() as u8;
+            canvas[idx + 2] = b.round() as u8;
+            canvas[idx + 3] = (cov * 255.0).round() as u8;
+        }
+    }
+
+    Some(canvas)
+}
+
+/// Encodes a multi-resolution Windows `.ico` file (PNG-compressed frames for 16..256 px)
+/// directly from an embedded vector SVG.
+pub fn encode_svg_to_ico(svg_bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+
+    let sizes: &[u32] = &[16, 24, 32, 48, 64, 128, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
+    for &sz in sizes {
+        let rgba = build_branded_icon_rgba(svg_bytes, sz)?;
+        let mut png_bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
+        encoder
+            .write_image(&rgba, sz, sz, image::ExtendedColorType::Rgba8)
+            .ok()?;
+        frames.push((sz, png_bytes));
+    }
+
+    let count = frames.len() as u16;
+    let header_len = 6 + (frames.len() * 16);
+    let mut out = Vec::with_capacity(header_len + frames.iter().map(|(_, p)| p.len()).sum::<usize>());
+
+    // ICONDIR header: reserved (0), type (1 = ICO), count
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+
+    let mut offset = header_len as u32;
+    for (sz, png) in &frames {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        out.push(dim); // width
+        out.push(dim); // height
+        out.push(0);   // color palette
+        out.push(0);   // reserved
+        out.extend_from_slice(&1u16.to_le_bytes());  // color planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+
+    for (_, png) in &frames {
+        out.extend_from_slice(png);
+    }
+    Some(out)
+}
+
 /// Decodes a compact filmstrip thumbnail on a background worker thread.
 pub fn decode_thumbnail_file(
     path: &Path,

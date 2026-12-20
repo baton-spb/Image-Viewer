@@ -28,6 +28,7 @@ SolidCompression=yes
 WizardStyle=modern
 OutputDir={#OutputDir}
 OutputBaseFilename=Image-Viewer-v{#AppVersion}-windows-x64-setup
+SetupIconFile=..\..\crates\viewer-app\assets\app.ico
 UninstallDisplayIcon={app}\Image-Viewer.exe
 
 [Languages]

@@ -107,6 +107,31 @@ pub fn apply_window_backdrop(hwnd: isize, dark_mode: bool, style: BackdropStyle)
             std::mem::size_of::<u32>() as u32,
         );
     }
+
+    // Replace the default bright-white Win32 window background brush with a matching dark/light
+    // Neo Glass tone so startup and live window resizing NEVER flash blinding white.
+    set_window_background_brush(hwnd_ptr, dark_mode);
+}
+
+#[cfg(windows)]
+fn set_window_background_brush(hwnd: windows_sys::Win32::Foundation::HWND, dark_mode: bool) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+
+    // COLORREF is 0x00BBGGRR: dark #12151c vs light #f2f4f8
+    let colorref: u32 = if dark_mode { 0x001C_1512 } else { 0x00F8_F4F2 };
+    // SAFETY: `hwnd` is a valid top-level window handle; `CreateSolidBrush` returns a valid GDI
+    // brush (or null on failure). Replacing `GCLP_HBRBACKGROUND` returns the previous brush handle.
+    unsafe {
+        let brush = CreateSolidBrush(colorref);
+        if !brush.is_null() {
+            let prev = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize);
+            // Only delete custom GDI brushes (system stock colors are small integer constants <= 32).
+            if prev > 32 {
+                let _ = DeleteObject(prev as *mut c_void);
+            }
+        }
+    }
 }
 
 /// Ensures a window stays at the bottom of the Z-order without activating or stealing focus.

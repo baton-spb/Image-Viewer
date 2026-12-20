@@ -31,43 +31,8 @@ const SCREENSHOT_SETTLE_FRAMES: u32 = 120;
 /// Builds a crisp 64x64 Windows taskbar/titlebar icon directly from the vector SVG logo
 /// inside a rounded frosted light tile backing so it stays sharp on dark Windows taskbars.
 fn build_window_icon() -> Option<winit::window::Icon> {
-    let icon_rgba = viewer_core::rasterize_svg_icon_rgba(EMBEDDED_LOGO_SVG, 52)?;
-
     let size = 64u32;
-    let mut canvas = vec![0u8; (size * size * 4) as usize];
-    let radius = 14.0_f32;
-    let half = size as f32 * 0.5;
-
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f32 + 0.5 - half;
-            let py = y as f32 + 0.5 - half;
-            let qx = px.abs() - (half - radius - 1.0);
-            let qy = py.abs() - (half - radius - 1.0);
-            let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
-            let cov = (0.5 - dist).clamp(0.0, 1.0);
-            if cov <= 0.0 {
-                continue;
-            }
-            let mut r = 246.0_f32;
-            let mut g = 249.0_f32;
-            let mut b = 252.0_f32;
-
-            if (6..58).contains(&x) && (6..58).contains(&y) {
-                let src_idx = (((y - 6) * 52 + (x - 6)) * 4) as usize;
-                let a = f32::from(icon_rgba[src_idx + 3]) / 255.0;
-                r = r * (1.0 - a) + f32::from(icon_rgba[src_idx]) * a;
-                g = g * (1.0 - a) + f32::from(icon_rgba[src_idx + 1]) * a;
-                b = b * (1.0 - a) + f32::from(icon_rgba[src_idx + 2]) * a;
-            }
-            let idx = ((y * size + x) * 4) as usize;
-            canvas[idx] = r.round() as u8;
-            canvas[idx + 1] = g.round() as u8;
-            canvas[idx + 2] = b.round() as u8;
-            canvas[idx + 3] = (cov * 255.0).round() as u8;
-        }
-    }
-
+    let canvas = viewer_core::build_branded_icon_rgba(EMBEDDED_LOGO_SVG, size)?;
     winit::window::Icon::from_rgba(canvas, size, size).ok()
 }
 
@@ -475,10 +440,14 @@ impl ApplicationHandler<AppUserEvent> for ViewerApp {
         }
 
         let screenshot_mode = self.config.screenshot_path.is_some();
+        // Create window hidden first so DWM dark titlebar, background brush, DX12 pipelines,
+        // and the very first Neo Glass frame are completely painted BEFORE the window appears
+        // (eliminates the blinding white/black Win32 startup flash completely).
         let mut attrs = WindowAttributes::default()
             .with_title("Image-Viewer")
             .with_inner_size(LogicalSize::new(1360.0, 860.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0))
+            .with_visible(false)
             .with_window_icon(build_window_icon());
 
         if screenshot_mode {
@@ -525,10 +494,8 @@ impl ApplicationHandler<AppUserEvent> for ViewerApp {
         let egui_renderer =
             egui_wgpu::Renderer::new(renderer.device(), renderer.surface_format(), None, 1, false);
 
-        window.request_redraw();
-
         self.runtime = Some(ActiveRuntime {
-            window,
+            window: Arc::clone(&window),
             renderer,
             egui_ctx,
             egui_state,
@@ -538,6 +505,19 @@ impl ApplicationHandler<AppUserEvent> for ViewerApp {
             egui_repaint_after: Duration::ZERO,
             pending_deadline: None,
         });
+
+        // Warm up egui font atlas & present the initial Neo Glass frame into the swapchain
+        // BEFORE showing the window, so the user NEVER sees a white/black uninitialized frame.
+        self.render_frame(event_loop);
+        self.render_frame(event_loop);
+
+        window.set_visible(true);
+        if screenshot_mode {
+            self.sync_window_backdrop(&window);
+        } else {
+            window.focus_window();
+        }
+        window.request_redraw();
     }
 
     fn window_event(
@@ -626,7 +606,11 @@ impl ApplicationHandler<AppUserEvent> for ViewerApp {
 
         // Combine our viewer animation/timer schedule with egui's own repaint request
         // so active interactions run at full monitor Hz while idle drops to ~0% CPU/GPU.
-        let mut schedule = self.state.redraw_schedule();
+        let mut schedule = if rt.frame_count < 5 {
+            RedrawSchedule::Immediate
+        } else {
+            self.state.redraw_schedule()
+        };
         if rt.egui_repaint_after == Duration::ZERO {
             schedule = RedrawSchedule::Immediate;
         } else if rt.egui_repaint_after < Duration::from_secs(3600) {
