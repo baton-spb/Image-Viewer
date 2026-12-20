@@ -9,7 +9,7 @@ members = [
 default-members = ["crates/viewer-app"]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 license = "MIT"
 description = "High-performance native Windows Image Viewer in Rust with DX12/Vulkan GPU acceleration and Neo Glass UI"

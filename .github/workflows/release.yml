@@ -284,7 +284,7 @@ jobs:
           chmod +x "$APPDIR/usr/bin/Image-Viewer"
           cp packaging/linux/image-viewer.desktop "$APPDIR/${APP_ID}.desktop"
           cp packaging/linux/image-viewer.desktop "$APPDIR/usr/share/applications/${APP_ID}.desktop"
-          cp "packaging/linux/${APP_ID}.metainfo.xml" "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
+          cp "packaging/linux/${APP_ID}.metainfo.xml" "$APPDIR/usr/share/metainfo/${APP_ID}.appdata.xml"
           rsvg-convert -w 256 -h 256 crates/viewer-app/assets/logo.svg -o "$APPDIR/image-viewer.png"
           cp "$APPDIR/image-viewer.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/image-viewer.png"
           cp packaging/linux/AppRun "$APPDIR/AppRun"
@@ -322,8 +322,15 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: "Image-Viewer ${{ github.ref_name }}"
-          generate_release_notes: true
-          files: release-files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --repo "${{ github.repository }}" \
+              --title "Image-Viewer $TAG" \
+              --generate-notes
+          fi

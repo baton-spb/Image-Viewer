@@ -488,7 +488,7 @@ impl ViewerState {
         } else {
             (16.0 + 70.0 * self.filmstrip_anim * self.hud_alpha) * ppp
         };
-        let drawer_w = ((vw / ppp.max(0.5)) * 0.34).clamp(240.0, 280.0);
+        let drawer_w = ((vw / ppp.max(0.5)) * 0.34).clamp(284.0, 316.0);
         let base_side = if self.crop_session.active {
             42.0
         } else {
@@ -946,6 +946,17 @@ impl ViewerState {
         match viewer_win32::copy_text_to_clipboard(&text) {
             Ok(()) => self.show_toast("File path copied to clipboard", false, None),
             Err(e) => self.show_toast(format!("Copy path failed: {e}"), true, None),
+        }
+    }
+
+    pub fn action_copy_hex(&mut self, rgb: [u8; 3]) {
+        let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+        match viewer_win32::copy_text_to_clipboard(&hex) {
+            Ok(()) => {
+                let msg = self.strings().toast_hex_copied(&hex);
+                self.show_toast(msg, false, None);
+            }
+            Err(e) => self.show_toast(format!("{e}"), true, None),
         }
     }
 

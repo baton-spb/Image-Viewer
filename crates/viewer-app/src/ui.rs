@@ -1259,7 +1259,7 @@ fn draw_edge_nav_arrows(
     }
     let s = state.strings();
     let mut hovered = false;
-    let drawer_w = (screen.width() * 0.34).clamp(240.0, 280.0);
+    let drawer_w = (screen.width() * 0.34).clamp(284.0, 316.0);
     let right_limit = screen.max.x - 16.0 - (drawer_w + 14.0) * state.inspector_anim;
     let bottom_limit = screen.max.y - (16.0 + 68.0 * state.filmstrip_anim);
     let mid_y = ((screen.min.y + 56.0 + bottom_limit) * 0.5).round();
@@ -1322,7 +1322,7 @@ fn draw_edge_nav_arrows(
 }
 
 
-/// Smoothly sliding, responsive Inspector drawer.
+/// Smoothly sliding, responsive Inspector drawer organized into clean Neo Glass cards.
 fn draw_inspector_drawer(
     ctx: &egui::Context,
     state: &mut ViewerState,
@@ -1337,16 +1337,17 @@ fn draw_inspector_drawer(
         state.hud_alpha * anim,
     );
 
-    let drawer_w = (screen.width() * 0.34).clamp(240.0, 280.0).round();
+    let drawer_w = (screen.width() * 0.34).clamp(284.0, 316.0).round();
     let top_y = (screen.min.y + 62.0).round();
     let bottom_y = screen.max.y - (16.0 + 70.0 * state.filmstrip_anim);
-    let drawer_h = (bottom_y - top_y).max(180.0).round();
+    let drawer_h = (bottom_y - top_y).max(200.0).round();
     let slide_x = ((1.0 - anim) * 26.0).round();
     let rect = Rect::from_min_size(
         Pos2::new((screen.max.x - drawer_w - 14.0 + slide_x).round(), top_y),
         Vec2::new(drawer_w, drawer_h),
     );
     let mut hovered = false;
+    let mut clicked_hex: Option<[u8; 3]> = None;
 
     Area::new(Id::new("neo_glass_inspector"))
         .order(Order::Foreground)
@@ -1354,163 +1355,356 @@ fn draw_inspector_drawer(
         .show(ctx, |ui| {
             ui.set_min_size(rect.size());
             ui.set_max_size(rect.size());
-            paint_glass_surface(ui.painter(), rect, 14.0, &pal, false);
+            paint_glass_surface(ui.painter(), rect, 14.0, &pal, true);
             if ui.rect_contains_pointer(rect) {
                 hovered = true;
             }
 
-            let inner = rect.shrink2(Vec2::new(14.0, 12.0));
-            let content_w = (inner.width() - 10.0).max(160.0);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            // Fixed non-scrolling header
+            let header_h = 44.0;
+            let header_rect = Rect::from_min_size(
+                Pos2::new(rect.min.x + 16.0, rect.min.y + 6.0),
+                Vec2::new(rect.width() - 32.0, header_h - 6.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(s.details_title())
+                            .color(pal.text_primary)
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(entry) = state.active_entry() {
+                            glass_badge(ui, entry.format.display_badge(), true, &pal);
+                        }
+                    });
+                });
+            });
+
+            // Crisp hairline divider separating header from scrollable body
+            let div_y = (rect.min.y + header_h + 2.0).round();
+            ui.painter().line_segment(
+                [Pos2::new(rect.min.x + 1.0, div_y), Pos2::new(rect.max.x - 1.0, div_y)],
+                Stroke::new(1.0_f32, pal.divider),
+            );
+
+            // Scrollable body with strict right scrollbar gutter
+            let body_rect = Rect::from_min_max(
+                Pos2::new(rect.min.x + 12.0, div_y + 8.0),
+                Pos2::new(rect.max.x - 6.0, rect.max.y - 10.0),
+            );
+            let content_w = (body_rect.width() - 12.0).max(180.0);
+
+            ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.set_max_width(content_w);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(s.details_title())
-                                    .color(pal.text_primary)
-                                    .strong()
-                                    .size(13.5),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if let Some(entry) = state.active_entry() {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+
+                        if let Some(img) = state.active_image.clone() {
+                            // Card 1: Live Histogram + Brightness + Clickable Dominant Palette
+                            glass_section_card(ui, &pal, |ui| {
+                                ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(entry.format.display_badge())
+                                        RichText::new(s.histogram())
+                                            .color(pal.text_secondary)
+                                            .strong()
+                                            .size(11.5),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let modes = [
+                                            ("B", HistogramChannel::Blue),
+                                            ("G", HistogramChannel::Green),
+                                            ("R", HistogramChannel::Red),
+                                            ("L", HistogramChannel::LumaOnly),
+                                            ("RGB", HistogramChannel::RgbAndLuma),
+                                        ];
+                                        for (lbl, ch) in modes {
+                                            let sel = state.histogram_channel == ch;
+                                            let btn = ui.add(
+                                                egui::Button::new(
+                                                    RichText::new(lbl).size(10.0).color(if sel {
+                                                        if pal.is_light {
+                                                            pal.accent
+                                                        } else {
+                                                            Color32::from_rgb(232, 248, 248)
+                                                        }
+                                                    } else {
+                                                        pal.text_muted
+                                                    }),
+                                                )
+                                                .fill(if sel {
+                                                    pal.accent_soft
+                                                } else {
+                                                    Color32::TRANSPARENT
+                                                })
+                                                .corner_radius(CornerRadius::same(5)),
+                                            );
+                                            if btn.clicked() {
+                                                state.histogram_channel = ch;
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                draw_histogram_widget(
+                                    ui,
+                                    &img.histogram,
+                                    state.histogram_channel,
+                                    &pal,
+                                );
+                                ui.add_space(4.0);
+                                let luma_pct = (img.histogram.mean_luma * 100.0).round() as i32;
+                                inspector_row(
+                                    ui,
+                                    s.row_brightness(),
+                                    &format!("{luma_pct}%"),
+                                    None,
+                                    &pal,
+                                );
+
+                                if !img.dominant_colors.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(s.sec_palette())
                                             .color(pal.text_muted)
                                             .size(11.0),
                                     );
+                                    ui.add_space(2.0);
+                                    if let Some(rgb) = draw_color_palette_swatches(
+                                        ui,
+                                        &img.dominant_colors,
+                                        s.tip_copy_hex(),
+                                        &pal,
+                                    ) {
+                                        clicked_hex = Some(rgb);
+                                    }
                                 }
                             });
-                        });
-                        ui.add_space(8.0);
 
-                        if let Some(img) = state.active_image.clone() {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(s.histogram())
-                                        .color(pal.text_muted)
-                                        .size(11.5),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let modes = [
-                                        ("B", HistogramChannel::Blue),
-                                        ("G", HistogramChannel::Green),
-                                        ("R", HistogramChannel::Red),
-                                        ("L", HistogramChannel::LumaOnly),
-                                        ("RGB", HistogramChannel::RgbAndLuma),
-                                    ];
-                                    for (lbl, ch) in modes {
-                                        let sel = state.histogram_channel == ch;
-                                        let btn = ui.add(
-                                            egui::Button::new(
-                                                RichText::new(lbl).size(10.0).color(if sel {
-                                                    pal.accent
-                                                } else {
-                                                    pal.text_muted
-                                                }),
-                                            )
-                                            .fill(if sel {
-                                                pal.accent_soft
-                                            } else {
-                                                Color32::TRANSPARENT
-                                            })
-                                            .corner_radius(CornerRadius::same(5)),
-                                        );
-                                        if btn.clicked() {
-                                            state.histogram_channel = ch;
+                            // Card 2: File & Image Properties
+                            glass_section_card(ui, &pal, |ui| {
+                                inspector_card_title(ui, s.sec_image(), &pal);
+                                if let Some(entry) = state.active_entry() {
+                                    inspector_row(
+                                        ui,
+                                        s.row_file(),
+                                        &entry.file_name,
+                                        Some(entry.file_name.as_str()),
+                                        &pal,
+                                    );
+                                    if let Some(parent) = entry.path.parent() {
+                                        let folder_short = parent
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .unwrap_or_else(|| {
+                                                parent.to_str().unwrap_or("")
+                                            });
+                                        let full_parent = parent.display().to_string();
+                                        if !folder_short.is_empty() {
+                                            inspector_row(
+                                                ui,
+                                                s.row_folder(),
+                                                folder_short,
+                                                Some(&full_parent),
+                                                &pal,
+                                            );
                                         }
                                     }
-                                });
-                            });
-                            ui.add_space(4.0);
-                            draw_histogram_widget(ui, &img.histogram, state.histogram_channel, &pal);
-                            ui.add_space(10.0);
+                                }
 
-                            inspector_section_header(ui, s.sec_image(), &pal);
-                            let mp = (f64::from(img.original_width)
-                                * f64::from(img.original_height))
-                                / 1_000_000.0;
-                            inspector_row(
-                                ui,
-                                s.row_dimensions(),
-                                &format!(
-                                    "{} × {} ({:.1} MP)",
-                                    img.original_width, img.original_height, mp
-                                ),
-                                &pal,
-                            );
-                            inspector_row(ui, s.row_size(), &format_bytes(img.file_size), &pal);
-                            inspector_row(ui, s.row_color(), &img.color_profile.label, &pal);
-                            ui.add_space(8.0);
-
-                            inspector_section_header(ui, "EXIF", &pal);
-                            if let Some(cam) = img.exif.camera_display() {
-                                inspector_row(ui, s.row_camera(), &cam, &pal);
-                            }
-                            if let Some(lens) = &img.exif.lens_model {
-                                inspector_row(ui, s.row_lens(), lens, &pal);
-                            }
-                            let exposure_summary = [
-                                img.exif.focal_length.as_deref(),
-                                img.exif.f_number.as_deref(),
-                                img.exif.exposure_time.as_deref(),
-                                img.exif.iso.as_deref(),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join(" · ");
-                            if !exposure_summary.is_empty() {
-                                inspector_row(ui, s.row_exposure(), &exposure_summary, &pal);
-                            }
-                            if let Some(dt) = &img.exif.date_taken {
-                                inspector_row(ui, s.row_date(), dt, &pal);
-                            }
-                            if img.exif.camera_display().is_none() && exposure_summary.is_empty() {
-                                ui.label(
-                                    RichText::new(s.no_exif())
-                                        .color(pal.text_muted)
-                                        .size(11.5),
+                                let mp = (f64::from(img.original_width)
+                                    * f64::from(img.original_height))
+                                    / 1_000_000.0;
+                                inspector_row(
+                                    ui,
+                                    s.row_dimensions(),
+                                    &format!(
+                                        "{} × {} ({:.1} MP)",
+                                        img.original_width, img.original_height, mp
+                                    ),
+                                    None,
+                                    &pal,
                                 );
-                            }
-                            ui.add_space(8.0);
+                                inspector_row(
+                                    ui,
+                                    s.row_aspect(),
+                                    &format_aspect_ratio(img.original_width, img.original_height),
+                                    None,
+                                    &pal,
+                                );
+                                inspector_row(
+                                    ui,
+                                    s.row_bit_depth(),
+                                    &img.pixel_format,
+                                    None,
+                                    &pal,
+                                );
+                                inspector_row(
+                                    ui,
+                                    s.row_alpha(),
+                                    if img.has_alpha {
+                                        s.alpha_yes()
+                                    } else {
+                                        s.alpha_no()
+                                    },
+                                    None,
+                                    &pal,
+                                );
+                                inspector_row(
+                                    ui,
+                                    s.row_size(),
+                                    &format_bytes(img.file_size),
+                                    None,
+                                    &pal,
+                                );
+                                let prof_display =
+                                    s.format_color_profile(&img.color_profile.label);
+                                inspector_row(
+                                    ui,
+                                    s.row_color(),
+                                    &prof_display,
+                                    Some(&img.color_profile.label),
+                                    &pal,
+                                );
+                                if let Some(ts) = img.modified_unix_secs {
+                                    inspector_row(
+                                        ui,
+                                        s.row_modified(),
+                                        &format_unix_timestamp(ts),
+                                        None,
+                                        &pal,
+                                    );
+                                }
+                                if img.is_animated() {
+                                    let total = img.frames.len();
+                                    let delay_ms = img
+                                        .frames
+                                        .get(state.anim_frame_index)
+                                        .map(|f| f.delay.as_millis())
+                                        .unwrap_or(80);
+                                    inspector_row(
+                                        ui,
+                                        s.row_animation(),
+                                        &format!(
+                                            "{}/{total} · {delay_ms} ms",
+                                            state.anim_frame_index + 1
+                                        ),
+                                        None,
+                                        &pal,
+                                    );
+                                }
+                            });
+
+                            // Card 3: Camera & EXIF Metadata
+                            glass_section_card(ui, &pal, |ui| {
+                                inspector_card_title(ui, s.sec_exif(), &pal);
+                                let mut any_exif = false;
+                                if let Some(cam) = img.exif.camera_display() {
+                                    inspector_row(ui, s.row_camera(), &cam, Some(&cam), &pal);
+                                    any_exif = true;
+                                }
+                                if let Some(lens) = &img.exif.lens_model {
+                                    inspector_row(ui, s.row_lens(), lens, Some(lens), &pal);
+                                    any_exif = true;
+                                }
+                                let exposure_summary = [
+                                    img.exif.focal_length.as_deref(),
+                                    img.exif.f_number.as_deref(),
+                                    img.exif.exposure_time.as_deref(),
+                                    img.exif.iso.as_deref(),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                                if !exposure_summary.is_empty() {
+                                    inspector_row(
+                                        ui,
+                                        s.row_exposure(),
+                                        &exposure_summary,
+                                        Some(&exposure_summary),
+                                        &pal,
+                                    );
+                                    any_exif = true;
+                                }
+                                if let Some(dt) = &img.exif.date_taken {
+                                    inspector_row(ui, s.row_date(), dt, None, &pal);
+                                    any_exif = true;
+                                }
+                                if img.exif.orientation != viewer_core::ExifOrientation::Normal {
+                                    inspector_row(
+                                        ui,
+                                        s.row_orientation(),
+                                        img.exif.orientation.label(),
+                                        None,
+                                        &pal,
+                                    );
+                                    any_exif = true;
+                                }
+                                if let Some(sw) = &img.exif.software {
+                                    inspector_row(ui, s.row_software(), sw, Some(sw), &pal);
+                                    any_exif = true;
+                                }
+                                if !any_exif {
+                                    ui.label(
+                                        RichText::new(s.no_exif())
+                                            .color(pal.text_muted)
+                                            .size(11.5),
+                                    );
+                                }
+                            });
                         }
 
-                        inspector_section_header(ui, s.sec_engine(), &pal);
-                        let l2 = state.engine.l2_stats();
-                        let short_gpu = renderer
-                            .adapter_name()
-                            .replace("NVIDIA GeForce ", "")
-                            .replace("AMD Radeon ", "");
-                        inspector_row(
-                            ui,
-                            "GPU",
-                            &format!(
-                                "{} ({})",
-                                truncate_middle(&short_gpu, 16),
-                                renderer.backend_name()
-                            ),
-                            &pal,
-                        );
-                        inspector_row(
-                            ui,
-                            s.row_filter(),
-                            s.filter_label(state.settings.sampling_filter),
-                            &pal,
-                        );
-                        inspector_row(
-                            ui,
-                            s.row_cache(),
-                            &format!(
-                                "{} MB VRAM · {} MB RAM",
-                                renderer.l1_vram_bytes() / (1024 * 1024),
-                                l2.used_bytes / (1024 * 1024)
-                            ),
-                            &pal,
-                        );
+                        // Card 4: Graphics Engine & Performance
+                        glass_section_card(ui, &pal, |ui| {
+                            inspector_card_title(ui, s.sec_engine(), &pal);
+                            let l2 = state.engine.l2_stats();
+                            let engine_display =
+                                format!("wgpu · {}", friendly_backend_name(renderer.backend_name()));
+                            inspector_row(
+                                ui,
+                                s.row_engine(),
+                                &engine_display,
+                                Some(&engine_display),
+                                &pal,
+                            );
+                            let full_gpu = renderer.adapter_name();
+                            let short_gpu = full_gpu
+                                .replace("NVIDIA GeForce ", "")
+                                .replace("AMD Radeon ", "")
+                                .replace("Intel(R) ", "Intel ");
+                            inspector_row(
+                                ui,
+                                s.row_gpu(),
+                                &short_gpu,
+                                Some(full_gpu),
+                                &pal,
+                            );
+                            inspector_row(
+                                ui,
+                                s.row_filter(),
+                                s.filter_label(state.settings.sampling_filter),
+                                None,
+                                &pal,
+                            );
+                            inspector_row(
+                                ui,
+                                s.row_cache(),
+                                &format!(
+                                    "{} MB VRAM · {} MB RAM",
+                                    renderer.l1_vram_bytes() / (1024 * 1024),
+                                    l2.used_bytes / (1024 * 1024)
+                                ),
+                                None,
+                                &pal,
+                            );
+                        });
 
-                        ui.add_space(10.0);
+                        // Quick file actions
+                        ui.add_space(2.0);
                         let actions = [
                             (s.btn_copy_path(), false),
                             (s.btn_explorer(), false),
@@ -1526,6 +1720,10 @@ fn draw_inspector_drawer(
                     });
             });
         });
+
+    if let Some(rgb) = clicked_hex {
+        state.action_copy_hex(rgb);
+    }
 
     hovered
 }
@@ -1594,11 +1792,17 @@ fn draw_histogram_widget(
                 Color32::from_rgba_unmultiplied(96, 165, 250, 210),
                 Color32::from_rgba_unmultiplied(96, 165, 250, 42),
             );
-            draw_curve(
-                &hist.luma,
-                Color32::from_rgba_unmultiplied(240, 245, 255, 160),
-                Color32::from_rgba_unmultiplied(240, 245, 255, 18),
-            );
+            let luma_stroke = if pal.is_light {
+                Color32::from_rgba_unmultiplied(54, 62, 78, 130)
+            } else {
+                Color32::from_rgba_unmultiplied(240, 245, 255, 160)
+            };
+            let luma_fill = if pal.is_light {
+                Color32::from_rgba_unmultiplied(54, 62, 78, 18)
+            } else {
+                Color32::from_rgba_unmultiplied(240, 245, 255, 18)
+            };
+            draw_curve(&hist.luma, luma_stroke, luma_fill);
         }
         HistogramChannel::LumaOnly => {
             draw_curve(
@@ -3281,14 +3485,25 @@ fn handle_keyboard_shortcuts(
     });
 }
 
-fn inspector_section_header(ui: &mut Ui, title: &str, pal: &NeoGlassPalette) {
-    ui.label(RichText::new(title).color(pal.text_muted).strong().size(11.0));
-    ui.add_space(2.0);
+fn inspector_card_title(ui: &mut Ui, title: &str, pal: &NeoGlassPalette) {
+    ui.label(
+        RichText::new(title)
+            .color(pal.text_secondary)
+            .strong()
+            .size(11.5),
+    );
+    ui.add_space(3.0);
 }
 
-fn inspector_row(ui: &mut Ui, key: &str, value: &str, pal: &NeoGlassPalette) {
+fn inspector_row(
+    ui: &mut Ui,
+    key: &str,
+    value: &str,
+    tooltip: Option<&str>,
+    pal: &NeoGlassPalette,
+) {
     let avail_w = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, 19.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 19.0), Sense::hover());
     let p = ui.painter();
     let font = FontId::new(11.5, FontFamily::Proportional);
 
@@ -3301,16 +3516,127 @@ fn inspector_row(ui: &mut Ui, key: &str, value: &str, pal: &NeoGlassPalette) {
     );
 
     let val_clip = Rect::from_min_max(
-        Pos2::new((rect.min.x + key_w + 10.0).min(rect.max.x - 20.0), rect.min.y),
+        Pos2::new((rect.min.x + key_w + 10.0).min(rect.max.x - 24.0), rect.min.y),
         rect.max,
     );
-    let val_galley = p.layout_no_wrap(truncate_middle(value, 28), font, pal.text_primary);
+    let max_chars = ((val_clip.width() / 6.3).floor() as usize).clamp(10, 32);
+    let display = truncate_middle(value, max_chars);
+    let val_galley = p.layout_no_wrap(display.clone(), font, pal.text_primary);
     let val_x = (rect.max.x - val_galley.size().x).max(val_clip.min.x).round();
     p.with_clip_rect(val_clip).galley(
         Pos2::new(val_x, (rect.center().y - val_galley.size().y * 0.5).round()),
         val_galley,
         pal.text_primary,
     );
+
+    if let Some(tip) = tooltip {
+        if !tip.is_empty() && (display != value || tip != value) {
+            resp.on_hover_text(tip);
+        }
+    } else if display != value {
+        resp.on_hover_text(value);
+    }
+}
+
+/// Interactive horizontal row of dominant color swatches inside the Inspector.
+/// Clicking any swatch copies its `#HEX` color code directly to the clipboard.
+fn draw_color_palette_swatches(
+    ui: &mut Ui,
+    colors: &[[u8; 3]],
+    hint: &str,
+    pal: &NeoGlassPalette,
+) -> Option<[u8; 3]> {
+    let avail_w = ui.available_width().max(120.0);
+    let count = colors.len().min(5);
+    if count == 0 {
+        return None;
+    }
+    let gap = 6.0_f32;
+    let swatch_h = 22.0_f32;
+    let swatch_w = ((avail_w - gap * (count as f32 - 1.0)) / count as f32).max(24.0);
+    let (group_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, swatch_h), Sense::hover());
+
+    let mut clicked = None;
+    for (i, &rgb) in colors.iter().take(count).enumerate() {
+        let x = group_rect.min.x + (i as f32) * (swatch_w + gap);
+        let rect = Rect::from_min_size(Pos2::new(x.round(), group_rect.min.y), Vec2::new(swatch_w.floor(), swatch_h));
+        let resp = ui.interact(rect, ui.make_persistent_id(("pal_sw", i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let cr = CornerRadius::same(6);
+        let p = ui.painter();
+        p.rect_filled(rect, cr, col);
+        p.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(
+                if resp.hovered() { 1.4_f32 } else { 1.0_f32 },
+                if resp.hovered() { pal.accent } else { pal.border_subtle },
+            ),
+            StrokeKind::Inside,
+        );
+        let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+        if resp.clicked() {
+            clicked = Some(rgb);
+        }
+        resp.on_hover_text(format!("{hex} · {hint}"));
+    }
+    clicked
+}
+
+fn friendly_backend_name(raw: &str) -> &str {
+    match raw {
+        "Dx12" => "DirectX 12",
+        "Vulkan" => "Vulkan",
+        "Metal" => "Metal",
+        "Gl" => "OpenGL",
+        other => other,
+    }
+}
+
+fn format_aspect_ratio(w: u32, h: u32) -> String {
+    if w == 0 || h == 0 {
+        return "—".to_owned();
+    }
+    let mut a = w;
+    let mut b = h;
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    let rw = w / a.max(1);
+    let rh = h / a.max(1);
+    if rw <= 21 && rh <= 21 {
+        format!("{rw}:{rh}")
+    } else {
+        let ratio = w as f64 / h as f64;
+        format!("{ratio:.2}:1")
+    }
+}
+
+/// Converts a Unix timestamp (UTC seconds) to `YYYY-MM-DD HH:MM` with zero external crates.
+fn format_unix_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+
+    // Howard Hinnant's civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
 }
 
 fn aspect_cover_uv(tex_size: Vec2, target_size: Vec2) -> Rect {

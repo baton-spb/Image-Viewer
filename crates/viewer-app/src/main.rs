@@ -120,6 +120,10 @@ struct Cli {
     #[arg(long, hide = true)]
     open_menu: bool,
 
+    /// Internal QA flag to open the Inspector drawer on startup for screenshot verification.
+    #[arg(long, hide = true)]
+    open_inspector: bool,
+
     /// Internal QA flag to override transparent PNG backdrop mode for screenshot verification.
     #[arg(long, value_enum, hide = true)]
     backdrop: Option<CliBackdrop>,
@@ -156,6 +160,7 @@ fn main() -> Result<()> {
         start_fullscreen: cli.fullscreen,
         open_settings_on_start: cli.open_settings,
         open_menu_on_start: cli.open_menu,
+        open_inspector_on_start: cli.open_inspector,
         backdrop_override: cli.backdrop.map(Into::into),
     })
 }

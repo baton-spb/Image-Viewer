@@ -96,6 +96,12 @@ pub struct DecodedImage {
     pub ambient: AmbientPalette,
     /// True when the decoded image contains non-opaque alpha pixels (transparent background).
     pub has_alpha: bool,
+    /// Human-readable source pixel format & bit depth (e.g. "RGBA 8-bit", "RGB 16-bit", "Vector SVG").
+    pub pixel_format: String,
+    /// Up to 5 visually distinct dominant RGB colors sampled from the image.
+    pub dominant_colors: Vec<[u8; 3]>,
+    /// File last-modified Unix timestamp in seconds (if available on disk).
+    pub modified_unix_secs: Option<u64>,
 }
 
 impl DecodedImage {
@@ -126,12 +132,25 @@ impl ThumbnailImage {
     }
 }
 
-/// Computes an RGB + Rec.709 Luminance histogram, ambient palette, and transparency flag
-/// from RGBA8 pixels. Uses strided sampling on huge images (< 1.5 ms even for 100 MP).
-pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> (HistogramData, AmbientPalette, bool) {
+/// Pixel analysis result produced in a single strided pass (< 1.5 ms even on 100 MP).
+pub struct PixelAnalysis {
+    pub histogram: HistogramData,
+    pub ambient: AmbientPalette,
+    pub has_alpha: bool,
+    pub dominant_colors: Vec<[u8; 3]>,
+}
+
+/// Computes an RGB + Rec.709 Luminance histogram, ambient palette, transparency flag,
+/// and up to 5 distinct dominant colors from RGBA8 pixels in one strided pass.
+pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> PixelAnalysis {
     let total_pixels = (width as usize).saturating_mul(height as usize);
     if total_pixels == 0 || rgba.len() < total_pixels * 4 {
-        return (HistogramData::default(), AmbientPalette::default(), false);
+        return PixelAnalysis {
+            histogram: HistogramData::default(),
+            ambient: AmbientPalette::default(),
+            has_alpha: false,
+            dominant_colors: Vec::new(),
+        };
     }
 
     let stride = (total_pixels / 120_000).max(1);
@@ -139,6 +158,10 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> (HistogramData, A
     let mut g_bins = [0u32; 256];
     let mut b_bins = [0u32; 256];
     let mut l_bins = [0u32; 256];
+
+    // Coarse 4×4×4-bit (4096-bucket) RGB quantizer for fast dominant color extraction
+    let mut color_buckets: std::collections::HashMap<u16, (u64, u64, u64, u32)> =
+        std::collections::HashMap::with_capacity(256);
 
     let mut luma_sum = 0.0f64;
     let mut sampled = 0u64;
@@ -174,6 +197,13 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> (HistogramData, A
             l_bins[l] += 1;
             luma_sum += l as f64 / 255.0;
             sampled += 1;
+
+            let key = ((u16::from(r >> 4)) << 8) | ((u16::from(g >> 4)) << 4) | u16::from(b >> 4);
+            let entry = color_buckets.entry(key).or_insert((0, 0, 0, 0));
+            entry.0 += u64::from(r);
+            entry.1 += u64::from(g);
+            entry.2 += u64::from(b);
+            entry.3 += 1;
 
             let rf = f64::from(r) / 255.0;
             let gf = f64::from(g) / 255.0;
@@ -261,15 +291,70 @@ pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> (HistogramData, A
         ]
     };
 
-    (
-        hist,
-        AmbientPalette {
+    // Pick up to 5 perceptually distinct dominant colors sorted by pixel frequency
+    let mut sorted_buckets: Vec<(u32, [u8; 3])> = color_buckets
+        .into_values()
+        .filter(|(_, _, _, cnt)| *cnt > 0)
+        .map(|(rs, gs, bs, cnt)| {
+            let c = u64::from(cnt);
+            (cnt, [(rs / c) as u8, (gs / c) as u8, (bs / c) as u8])
+        })
+        .collect();
+    sorted_buckets.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
+
+    let mut dominant_colors: Vec<[u8; 3]> = Vec::with_capacity(5);
+    for (_, rgb) in sorted_buckets {
+        let too_close = dominant_colors.iter().any(|&ex| {
+            let dr = i32::from(rgb[0]) - i32::from(ex[0]);
+            let dg = i32::from(rgb[1]) - i32::from(ex[1]);
+            let db = i32::from(rgb[2]) - i32::from(ex[2]);
+            dr * dr + dg * dg + db * db < 42 * 42
+        });
+        if !too_close {
+            dominant_colors.push(rgb);
+            if dominant_colors.len() >= 5 {
+                break;
+            }
+        }
+    }
+
+    PixelAnalysis {
+        histogram: hist,
+        ambient: AmbientPalette {
             primary,
             secondary,
             accent,
         },
         has_alpha,
-    )
+        dominant_colors,
+    }
+}
+
+fn file_modified_unix_secs(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+fn describe_color_type(color: image::ColorType) -> String {
+    match color {
+        image::ColorType::L8 => "Grayscale 8-bit",
+        image::ColorType::La8 => "Grayscale+Alpha 8-bit",
+        image::ColorType::Rgb8 => "RGB 8-bit",
+        image::ColorType::Rgba8 => "RGBA 8-bit",
+        image::ColorType::L16 => "Grayscale 16-bit",
+        image::ColorType::La16 => "Grayscale+Alpha 16-bit",
+        image::ColorType::Rgb16 => "RGB 16-bit",
+        image::ColorType::Rgba16 => "RGBA 16-bit",
+        image::ColorType::Rgb32F => "RGB 32-bit Float",
+        image::ColorType::Rgba32F => "RGBA 32-bit Float",
+        _ => "RGBA 8-bit",
+    }
+    .to_owned()
 }
 
 /// Decodes a file from disk into a `DecodedImage`.
@@ -355,6 +440,8 @@ where
         return Err(CoreError::Cancelled);
     }
 
+    let modified_unix_secs = file_modified_unix_secs(path);
+    let pixel_format = describe_color_type(dynamic.color());
     let mut rgba = dynamic.to_rgba8();
     let color_profile = convert_icc_to_srgb_in_place(rgba.as_mut(), icc_profile.as_deref());
     rgba = exif.orientation.apply_to_rgba(rgba);
@@ -372,7 +459,7 @@ where
                 PROGRESSIVE_PREVIEW_MAX_EDGE,
             );
             let preview_pixels = downscale_rgba_fast(rgba.as_raw(), width, height, pw, ph);
-            let (hist, ambient, has_alpha) = analyze_pixels(&preview_pixels, pw, ph);
+            let analysis = analyze_pixels(&preview_pixels, pw, ph);
             let preview = DecodedImage {
                 width: pw,
                 height: ph,
@@ -389,9 +476,12 @@ where
                 }],
                 exif: exif.clone(),
                 color_profile: color_profile.clone(),
-                histogram: hist,
-                ambient,
-                has_alpha,
+                histogram: analysis.histogram,
+                ambient: analysis.ambient,
+                has_alpha: analysis.has_alpha,
+                pixel_format: pixel_format.clone(),
+                dominant_colors: analysis.dominant_colors,
+                modified_unix_secs,
             };
             cb(preview);
         }
@@ -400,7 +490,7 @@ where
         return Err(CoreError::Cancelled);
     }
 
-    let (histogram, ambient, has_alpha) = analyze_pixels(rgba.as_raw(), width, height);
+    let analysis = analyze_pixels(rgba.as_raw(), width, height);
 
     Ok(DecodedImage {
         width,
@@ -418,9 +508,12 @@ where
         }],
         exif,
         color_profile,
-        histogram,
-        ambient,
-        has_alpha,
+        histogram: analysis.histogram,
+        ambient: analysis.ambient,
+        has_alpha: analysis.has_alpha,
+        pixel_format,
+        dominant_colors: analysis.dominant_colors,
+        modified_unix_secs,
     })
 }
 
@@ -474,7 +567,7 @@ fn decode_gif_bytes(
         });
     }
 
-    let (histogram, ambient, has_alpha) = analyze_pixels(&frames[0].pixels, width, height);
+    let analysis = analyze_pixels(&frames[0].pixels, width, height);
 
     Ok(DecodedImage {
         width,
@@ -490,9 +583,12 @@ fn decode_gif_bytes(
             label: "sRGB (GIF)".to_owned(),
             transformed_to_srgb: false,
         },
-        histogram,
-        ambient,
-        has_alpha,
+        histogram: analysis.histogram,
+        ambient: analysis.ambient,
+        has_alpha: analysis.has_alpha,
+        pixel_format: "Indexed 8-bit (GIF)".to_owned(),
+        dominant_colors: analysis.dominant_colors,
+        modified_unix_secs: file_modified_unix_secs(path),
     })
 }
 
@@ -544,7 +640,7 @@ fn decode_animated_webp_bytes(
         return Ok(None);
     }
 
-    let (histogram, ambient, has_alpha) = analyze_pixels(&frames[0].pixels, width, height);
+    let analysis = analyze_pixels(&frames[0].pixels, width, height);
     Ok(Some(DecodedImage {
         width,
         height,
@@ -559,9 +655,12 @@ fn decode_animated_webp_bytes(
             label: "sRGB (Animated WebP)".to_owned(),
             transformed_to_srgb: false,
         },
-        histogram,
-        ambient,
-        has_alpha,
+        histogram: analysis.histogram,
+        ambient: analysis.ambient,
+        has_alpha: analysis.has_alpha,
+        pixel_format: "RGBA 8-bit (Animated)".to_owned(),
+        dominant_colors: analysis.dominant_colors,
+        modified_unix_secs: file_modified_unix_secs(path),
     }))
 }
 
@@ -602,7 +701,7 @@ fn decode_svg_bytes(
     let mut rgba = pixmap.take();
     unpremultiply_rgba_in_place(&mut rgba);
 
-    let (histogram, ambient, has_alpha) = analyze_pixels(&rgba, width, height);
+    let analysis = analyze_pixels(&rgba, width, height);
 
     Ok(DecodedImage {
         width,
@@ -623,9 +722,12 @@ fn decode_svg_bytes(
             label: "sRGB (Vector SVG)".to_owned(),
             transformed_to_srgb: false,
         },
-        histogram,
-        ambient,
-        has_alpha,
+        histogram: analysis.histogram,
+        ambient: analysis.ambient,
+        has_alpha: analysis.has_alpha,
+        pixel_format: "Vector SVG".to_owned(),
+        dominant_colors: analysis.dominant_colors,
+        modified_unix_secs: file_modified_unix_secs(path),
     })
 }
 
@@ -959,16 +1061,17 @@ mod tests {
             px[2] = 50;
             px[3] = 255;
         }
-        let (hist, pal, has_alpha) = analyze_pixels(&buf, 64, 64);
-        assert!(!has_alpha);
-        assert!((hist.red[200] - 1.0).abs() < 1e-4);
-        assert!((hist.green[100] - 1.0).abs() < 1e-4);
-        assert!((hist.blue[50] - 1.0).abs() < 1e-4);
-        assert!((pal.primary[0] - 200.0 / 255.0).abs() < 0.02);
+        let analysis = analyze_pixels(&buf, 64, 64);
+        assert!(!analysis.has_alpha);
+        assert!((analysis.histogram.red[200] - 1.0).abs() < 1e-4);
+        assert!((analysis.histogram.green[100] - 1.0).abs() < 1e-4);
+        assert!((analysis.histogram.blue[50] - 1.0).abs() < 1e-4);
+        assert!((analysis.ambient.primary[0] - 200.0 / 255.0).abs() < 0.02);
+        assert_eq!(analysis.dominant_colors.first().copied(), Some([200, 100, 50]));
 
         buf[3] = 0;
-        let (_, _, has_alpha_after) = analyze_pixels(&buf, 64, 64);
-        assert!(has_alpha_after);
+        let analysis_after = analyze_pixels(&buf, 64, 64);
+        assert!(analysis_after.has_alpha);
     }
 
     #[test]

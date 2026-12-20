@@ -5,6 +5,17 @@ All notable changes to **Image-Viewer** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-20
+
+### Added & Improved
+- **Redesigned & Expanded Inspector (`I`):**
+  - Reorganized into clean, minimalistic Neo Glass section cards with a fixed header and format badge.
+  - Added explicit **Engine** row (`wgpu · DirectX 12` / `Vulkan` / `Metal`) alongside full GPU tooltip, scaling mode, and VRAM/RAM cache usage.
+  - Added interactive **Dominant Color Palette** swatches (click any swatch to copy its `#HEX` color code), average brightness percentage, aspect ratio, color depth/bit depth, transparency indicator, file name & parent folder, last modified timestamp, animation frame stats, EXIF orientation, and EXIF software metadata.
+- **Zero-Warning CI/Release Workflows:**
+  - Replaced deprecated Node.js 20 release action with native `gh release` CLI.
+  - Aligned Linux AppImage AppStream metadata path (`io.github.baton_spb.ImageViewer.appdata.xml`) cleanly.
+
 ## [1.0.1] - 2026-12-20
 
 ### Fixed

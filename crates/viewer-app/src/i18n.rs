@@ -443,11 +443,203 @@ impl Strings {
 
     pub fn sec_engine(self) -> &'static str {
         match self.lang {
+            ActiveLang::Ru => "Графика и система",
+            ActiveLang::De => "Grafik & System",
+            ActiveLang::Es => "Gráficos y sistema",
+            ActiveLang::Fr => "Graphismes et système",
+            ActiveLang::En => "Graphics & System",
+        }
+    }
+
+    pub fn sec_exif(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Камера и EXIF",
+            ActiveLang::De => "Kamera & EXIF",
+            ActiveLang::Es => "Cámara y EXIF",
+            ActiveLang::Fr => "Appareil et EXIF",
+            ActiveLang::En => "Camera & EXIF",
+        }
+    }
+
+    pub fn sec_palette(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Основные цвета",
+            ActiveLang::De => "Farbpalette",
+            ActiveLang::Es => "Paleta principal",
+            ActiveLang::Fr => "Palette principale",
+            ActiveLang::En => "Color Palette",
+        }
+    }
+
+    pub fn row_engine(self) -> &'static str {
+        match self.lang {
             ActiveLang::Ru => "Движок",
             ActiveLang::De => "Engine",
             ActiveLang::Es => "Motor",
             ActiveLang::Fr => "Moteur",
             ActiveLang::En => "Engine",
+        }
+    }
+
+    pub fn row_gpu(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Видеокарта",
+            ActiveLang::De => "Grafikkarte",
+            ActiveLang::Es => "GPU",
+            ActiveLang::Fr => "GPU",
+            ActiveLang::En => "GPU",
+        }
+    }
+
+    pub fn row_file(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Файл",
+            ActiveLang::De => "Datei",
+            ActiveLang::Es => "Archivo",
+            ActiveLang::Fr => "Fichier",
+            ActiveLang::En => "File",
+        }
+    }
+
+    pub fn row_folder(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Папка",
+            ActiveLang::De => "Ordner",
+            ActiveLang::Es => "Carpeta",
+            ActiveLang::Fr => "Dossier",
+            ActiveLang::En => "Folder",
+        }
+    }
+
+    pub fn row_aspect(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Пропорции",
+            ActiveLang::De => "Seitenverhältnis",
+            ActiveLang::Es => "Proporción",
+            ActiveLang::Fr => "Format",
+            ActiveLang::En => "Aspect Ratio",
+        }
+    }
+
+    pub fn row_bit_depth(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Цветность",
+            ActiveLang::De => "Farbtiefe",
+            ActiveLang::Es => "Profundidad",
+            ActiveLang::Fr => "Profondeur",
+            ActiveLang::En => "Color Depth",
+        }
+    }
+
+    pub fn row_alpha(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Прозрачность",
+            ActiveLang::De => "Transparenz",
+            ActiveLang::Es => "Transparencia",
+            ActiveLang::Fr => "Transparence",
+            ActiveLang::En => "Transparency",
+        }
+    }
+
+    pub fn alpha_yes(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Есть (альфа)",
+            ActiveLang::De => "Ja (Alpha)",
+            ActiveLang::Es => "Sí (alfa)",
+            ActiveLang::Fr => "Oui (alpha)",
+            ActiveLang::En => "Yes (Alpha)",
+        }
+    }
+
+    pub fn alpha_no(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Нет",
+            ActiveLang::De => "Keine",
+            ActiveLang::Es => "No",
+            ActiveLang::Fr => "Non",
+            ActiveLang::En => "Opaque",
+        }
+    }
+
+    pub fn row_modified(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Изменён",
+            ActiveLang::De => "Geändert",
+            ActiveLang::Es => "Modificado",
+            ActiveLang::Fr => "Modifié",
+            ActiveLang::En => "Modified",
+        }
+    }
+
+    pub fn row_animation(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Анимация",
+            ActiveLang::De => "Animation",
+            ActiveLang::Es => "Animación",
+            ActiveLang::Fr => "Animation",
+            ActiveLang::En => "Animation",
+        }
+    }
+
+    pub fn row_orientation(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Ориентация",
+            ActiveLang::De => "Ausrichtung",
+            ActiveLang::Es => "Orientación",
+            ActiveLang::Fr => "Orientation",
+            ActiveLang::En => "Orientation",
+        }
+    }
+
+    pub fn row_software(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Программа",
+            ActiveLang::De => "Software",
+            ActiveLang::Es => "Software",
+            ActiveLang::Fr => "Logiciel",
+            ActiveLang::En => "Software",
+        }
+    }
+
+    pub fn row_brightness(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Ср. яркость",
+            ActiveLang::De => "Helligkeit",
+            ActiveLang::Es => "Brillo medio",
+            ActiveLang::Fr => "Luminosité",
+            ActiveLang::En => "Brightness",
+        }
+    }
+
+    pub fn tip_copy_hex(self) -> &'static str {
+        match self.lang {
+            ActiveLang::Ru => "Нажмите, чтобы скопировать HEX",
+            ActiveLang::De => "Klicken zum Kopieren des HEX-Codes",
+            ActiveLang::Es => "Haz clic para copiar HEX",
+            ActiveLang::Fr => "Cliquer pour copier le code HEX",
+            ActiveLang::En => "Click to copy HEX color",
+        }
+    }
+
+    pub fn toast_hex_copied(self, hex: &str) -> String {
+        match self.lang {
+            ActiveLang::Ru => format!("Скопирован цвет {hex}"),
+            ActiveLang::De => format!("Farbe {hex} kopiert"),
+            ActiveLang::Es => format!("Color {hex} copiado"),
+            ActiveLang::Fr => format!("Couleur {hex} copiée"),
+            ActiveLang::En => format!("Copied color {hex}"),
+        }
+    }
+
+    pub fn format_color_profile(self, raw: &str) -> String {
+        match (self.lang, raw) {
+            (ActiveLang::Ru, "sRGB (default)") => "sRGB (стандарт)".to_owned(),
+            (ActiveLang::Ru, "sRGB (Vector SVG)") => "sRGB (вектор SVG)".to_owned(),
+            (ActiveLang::Ru, "sRGB (Animated WebP)") => "sRGB (анимация WebP)".to_owned(),
+            (ActiveLang::De, "sRGB (default)") => "sRGB (Standard)".to_owned(),
+            (ActiveLang::Es, "sRGB (default)") => "sRGB (estándar)".to_owned(),
+            (ActiveLang::Fr, "sRGB (default)") => "sRGB (par défaut)".to_owned(),
+            _ => raw.to_owned(),
         }
     }
 

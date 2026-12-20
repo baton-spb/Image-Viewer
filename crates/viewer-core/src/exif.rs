@@ -156,6 +156,7 @@ pub struct ExifMetadata {
     pub focal_length: Option<String>,
     pub date_taken: Option<String>,
     pub color_space: Option<String>,
+    pub software: Option<String>,
 }
 
 impl ExifMetadata {
@@ -259,6 +260,7 @@ pub fn parse_exif_from_bytes(bytes: &[u8]) -> ExifMetadata {
         focal_length,
         date_taken: get_str(Tag::DateTimeOriginal).or_else(|| get_str(Tag::DateTime)),
         color_space,
+        software: get_str(Tag::Software),
     }
 }
 

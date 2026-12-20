@@ -87,6 +87,7 @@ pub struct LaunchConfig {
     pub start_fullscreen: bool,
     pub open_settings_on_start: bool,
     pub open_menu_on_start: bool,
+    pub open_inspector_on_start: bool,
     pub backdrop_override: Option<TransparencyBackdrop>,
 }
 
@@ -133,6 +134,10 @@ impl ViewerApp {
         }
         if config.open_menu_on_start {
             state.show_more_menu = true;
+        }
+        if config.open_inspector_on_start {
+            state.settings.show_inspector = true;
+            state.inspector_anim = 1.0;
         }
         if let Some(bg) = config.backdrop_override {
             state.settings.transparency_backdrop = bg;
