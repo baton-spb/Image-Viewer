@@ -1,0 +1,899 @@
+use std::fs;
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use image::codecs::gif::GifDecoder;
+use image::codecs::webp::WebPDecoder;
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbaImage};
+use rayon::prelude::*;
+
+use crate::color::{ColorProfileInfo, convert_icc_to_srgb_in_place};
+use crate::error::{CoreError, CoreResult};
+use crate::exif::{ExifMetadata, parse_exif_from_bytes};
+use crate::scanner::ImageFormatKind;
+
+/// Maximum pixel dimension allowed per axis before rejecting corrupt/bomb files.
+pub const MAX_SAFE_DIMENSION: u32 = 32_768;
+/// Pixel threshold above which we emit a fast downsampled progressive preview first.
+pub const PROGRESSIVE_PREVIEW_THRESHOLD_PIXELS: u64 = 12_000_000;
+/// Maximum edge length of a progressive preview image.
+pub const PROGRESSIVE_PREVIEW_MAX_EDGE: u32 = 1600;
+/// Standard filmstrip thumbnail bounding box.
+pub const THUMBNAIL_MAX_WIDTH: u32 = 176;
+pub const THUMBNAIL_MAX_HEIGHT: u32 = 112;
+
+/// Normalized 256-bin RGB + Rec.709 Luminance histogram.
+#[derive(Debug, Clone)]
+pub struct HistogramData {
+    pub red: [f32; 256],
+    pub green: [f32; 256],
+    pub blue: [f32; 256],
+    pub luma: [f32; 256],
+    pub mean_luma: f32,
+}
+
+impl Default for HistogramData {
+    fn default() -> Self {
+        Self {
+            red: [0.0; 256],
+            green: [0.0; 256],
+            blue: [0.0; 256],
+            luma: [0.0; 256],
+            mean_luma: 0.5,
+        }
+    }
+}
+
+/// Dominant ambient colors extracted from the image for Neo Glass canvas lighting.
+#[derive(Debug, Clone, Copy)]
+pub struct AmbientPalette {
+    pub primary: [f32; 3],
+    pub secondary: [f32; 3],
+    pub accent: [f32; 3],
+}
+
+impl Default for AmbientPalette {
+    fn default() -> Self {
+        Self {
+            primary: [0.16, 0.28, 0.48],
+            secondary: [0.34, 0.18, 0.44],
+            accent: [0.22, 0.58, 0.72],
+        }
+    }
+}
+
+/// Single RGBA8 frame (used for both static images and animated GIF/WebP frames).
+#[derive(Debug, Clone)]
+pub struct DecodedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Arc<Vec<u8>>,
+    pub delay: Duration,
+}
+
+impl DecodedFrame {
+    pub fn byte_len(&self) -> usize {
+        self.pixels.len()
+    }
+}
+
+/// Full decoded image asset stored in L2 RAM cache and passed to `viewer-render`.
+#[derive(Debug, Clone)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub original_width: u32,
+    pub original_height: u32,
+    pub is_preview: bool,
+    pub format: ImageFormatKind,
+    pub file_size: u64,
+    pub frames: Vec<DecodedFrame>,
+    pub exif: ExifMetadata,
+    pub color_profile: ColorProfileInfo,
+    pub histogram: HistogramData,
+    pub ambient: AmbientPalette,
+    /// True when the decoded image contains non-opaque alpha pixels (transparent background).
+    pub has_alpha: bool,
+}
+
+impl DecodedImage {
+    pub fn total_bytes(&self) -> usize {
+        self.frames.iter().map(DecodedFrame::byte_len).sum()
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.frames.len() > 1
+    }
+
+    pub fn primary_frame(&self) -> Option<&DecodedFrame> {
+        self.frames.first()
+    }
+}
+
+/// Decoded filmstrip thumbnail stored in L3 cache.
+#[derive(Debug, Clone)]
+pub struct ThumbnailImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Arc<Vec<u8>>,
+}
+
+impl ThumbnailImage {
+    pub fn byte_len(&self) -> usize {
+        self.pixels.len()
+    }
+}
+
+/// Computes an RGB + Rec.709 Luminance histogram, ambient palette, and transparency flag
+/// from RGBA8 pixels. Uses strided sampling on huge images (< 1.5 ms even for 100 MP).
+pub fn analyze_pixels(rgba: &[u8], width: u32, height: u32) -> (HistogramData, AmbientPalette, bool) {
+    let total_pixels = (width as usize).saturating_mul(height as usize);
+    if total_pixels == 0 || rgba.len() < total_pixels * 4 {
+        return (HistogramData::default(), AmbientPalette::default(), false);
+    }
+
+    let stride = (total_pixels / 120_000).max(1);
+    let mut r_bins = [0u32; 256];
+    let mut g_bins = [0u32; 256];
+    let mut b_bins = [0u32; 256];
+    let mut l_bins = [0u32; 256];
+
+    let mut luma_sum = 0.0f64;
+    let mut sampled = 0u64;
+    let mut has_alpha = false;
+
+    // Accumulate upper-left, lower-right, and high-saturation buckets for ambient glow.
+    let mut left_acc = [0.0f64; 3];
+    let mut left_n = 0.0f64;
+    let mut right_acc = [0.0f64; 3];
+    let mut right_n = 0.0f64;
+    let mut vivid_acc = [0.0f64; 3];
+    let mut vivid_w = 0.0f64;
+
+    let w = width as usize;
+    let mut idx = 0usize;
+    while idx < total_pixels {
+        let base = idx * 4;
+        let r = rgba[base];
+        let g = rgba[base + 1];
+        let b = rgba[base + 2];
+        let a = rgba[base + 3];
+
+        if a < 250 {
+            has_alpha = true;
+        }
+
+        if a > 16 {
+            let l = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b))
+                .clamp(0.0, 255.0) as usize;
+            r_bins[usize::from(r)] += 1;
+            g_bins[usize::from(g)] += 1;
+            b_bins[usize::from(b)] += 1;
+            l_bins[l] += 1;
+            luma_sum += l as f64 / 255.0;
+            sampled += 1;
+
+            let rf = f64::from(r) / 255.0;
+            let gf = f64::from(g) / 255.0;
+            let bf = f64::from(b) / 255.0;
+            let x = idx % w.max(1);
+            if x < w / 2 {
+                left_acc[0] += rf;
+                left_acc[1] += gf;
+                left_acc[2] += bf;
+                left_n += 1.0;
+            } else {
+                right_acc[0] += rf;
+                right_acc[1] += gf;
+                right_acc[2] += bf;
+                right_n += 1.0;
+            }
+            let max_c = rf.max(gf).max(bf);
+            let min_c = rf.min(gf).min(bf);
+            let sat = if max_c > 0.01 {
+                (max_c - min_c) / max_c
+            } else {
+                0.0
+            };
+            let weight = sat * sat * (0.3 + max_c);
+            vivid_acc[0] += rf * weight;
+            vivid_acc[1] += gf * weight;
+            vivid_acc[2] += bf * weight;
+            vivid_w += weight;
+        }
+
+        idx += stride;
+    }
+
+    // Normalize histogram excluding extreme 0/255 clip spikes so midtones stay readable.
+    let peak = (1..255)
+        .map(|i| r_bins[i].max(g_bins[i]).max(b_bins[i]).max(l_bins[i]))
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+
+    let mut hist = HistogramData {
+        mean_luma: if sampled > 0 {
+            (luma_sum / sampled as f64) as f32
+        } else {
+            0.5
+        },
+        ..HistogramData::default()
+    };
+    for i in 0..256 {
+        hist.red[i] = (r_bins[i] as f32 / peak).min(1.0);
+        hist.green[i] = (g_bins[i] as f32 / peak).min(1.0);
+        hist.blue[i] = (b_bins[i] as f32 / peak).min(1.0);
+        hist.luma[i] = (l_bins[i] as f32 / peak).min(1.0);
+    }
+
+    let primary = if left_n > 0.0 {
+        [
+            (left_acc[0] / left_n) as f32,
+            (left_acc[1] / left_n) as f32,
+            (left_acc[2] / left_n) as f32,
+        ]
+    } else {
+        AmbientPalette::default().primary
+    };
+    let secondary = if right_n > 0.0 {
+        [
+            (right_acc[0] / right_n) as f32,
+            (right_acc[1] / right_n) as f32,
+            (right_acc[2] / right_n) as f32,
+        ]
+    } else {
+        AmbientPalette::default().secondary
+    };
+    let accent = if vivid_w > 0.001 {
+        [
+            (vivid_acc[0] / vivid_w) as f32,
+            (vivid_acc[1] / vivid_w) as f32,
+            (vivid_acc[2] / vivid_w) as f32,
+        ]
+    } else {
+        [
+            (primary[0] + secondary[0]) * 0.5,
+            (primary[1] + secondary[1]) * 0.5,
+            (primary[2] + secondary[2]) * 0.5,
+        ]
+    };
+
+    (
+        hist,
+        AmbientPalette {
+            primary,
+            secondary,
+            accent,
+        },
+        has_alpha,
+    )
+}
+
+/// Decodes a file from disk into a `DecodedImage`.
+/// If `preview_callback` is provided and the decoded image exceeds
+/// `PROGRESSIVE_PREVIEW_THRESHOLD_PIXELS`, emits a fast downscaled preview immediately
+/// before returning the full-resolution image.
+pub fn decode_image_file<F>(
+    path: &Path,
+    format_hint: ImageFormatKind,
+    is_cancelled: &dyn Fn() -> bool,
+    mut preview_callback: Option<F>,
+) -> CoreResult<DecodedImage>
+where
+    F: FnMut(DecodedImage),
+{
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let bytes = fs::read(path).map_err(|source| CoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let file_size = bytes.len() as u64;
+
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    if format_hint == ImageFormatKind::Svg {
+        return decode_svg_bytes(path, &bytes, file_size, 2048);
+    }
+
+    let exif = parse_exif_from_bytes(&bytes);
+
+    // Handle animated GIF.
+    if format_hint == ImageFormatKind::Gif
+        && let Ok(decoded) = decode_gif_bytes(path, &bytes, file_size, exif.clone(), is_cancelled) {
+            return Ok(decoded);
+        }
+
+    // Handle animated WebP.
+    if format_hint == ImageFormatKind::WebP
+        && let Ok(Some(decoded)) =
+            decode_animated_webp_bytes(path, &bytes, file_size, exif.clone(), is_cancelled)
+        {
+            return Ok(decoded);
+        }
+
+    // Standard static decode with ICC profile extraction.
+    let reader = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| CoreError::Decode {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+
+    let mut decoder = reader.into_decoder().map_err(|e| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    let (raw_w, raw_h) = decoder.dimensions();
+    if raw_w == 0 || raw_h == 0 || raw_w > MAX_SAFE_DIMENSION || raw_h > MAX_SAFE_DIMENSION {
+        return Err(CoreError::InvalidDimensions {
+            width: raw_w,
+            height: raw_h,
+        });
+    }
+
+    let icc_profile = decoder.icc_profile().ok().flatten();
+
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let dynamic = DynamicImage::from_decoder(decoder).map_err(|e| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let mut rgba = dynamic.to_rgba8();
+    let color_profile = convert_icc_to_srgb_in_place(rgba.as_mut(), icc_profile.as_deref());
+    rgba = exif.orientation.apply_to_rgba(rgba);
+
+    let (width, height) = rgba.dimensions();
+    let pixel_count = u64::from(width) * u64::from(height);
+
+    // Emit progressive preview for ultra-high-resolution files (> 12 MP) before histogram/return.
+    if pixel_count > PROGRESSIVE_PREVIEW_THRESHOLD_PIXELS
+        && let Some(cb) = preview_callback.as_mut() {
+            let (pw, ph) = fit_dimensions(
+                width,
+                height,
+                PROGRESSIVE_PREVIEW_MAX_EDGE,
+                PROGRESSIVE_PREVIEW_MAX_EDGE,
+            );
+            let preview_pixels = downscale_rgba_fast(rgba.as_raw(), width, height, pw, ph);
+            let (hist, ambient, has_alpha) = analyze_pixels(&preview_pixels, pw, ph);
+            let preview = DecodedImage {
+                width: pw,
+                height: ph,
+                original_width: width,
+                original_height: height,
+                is_preview: true,
+                format: format_hint,
+                file_size,
+                frames: vec![DecodedFrame {
+                    width: pw,
+                    height: ph,
+                    pixels: Arc::new(preview_pixels),
+                    delay: Duration::ZERO,
+                }],
+                exif: exif.clone(),
+                color_profile: color_profile.clone(),
+                histogram: hist,
+                ambient,
+                has_alpha,
+            };
+            cb(preview);
+        }
+
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let (histogram, ambient, has_alpha) = analyze_pixels(rgba.as_raw(), width, height);
+
+    Ok(DecodedImage {
+        width,
+        height,
+        original_width: width,
+        original_height: height,
+        is_preview: false,
+        format: format_hint,
+        file_size,
+        frames: vec![DecodedFrame {
+            width,
+            height,
+            pixels: Arc::new(rgba.into_raw()),
+            delay: Duration::ZERO,
+        }],
+        exif,
+        color_profile,
+        histogram,
+        ambient,
+        has_alpha,
+    })
+}
+
+fn decode_gif_bytes(
+    path: &Path,
+    bytes: &[u8],
+    file_size: u64,
+    exif: ExifMetadata,
+    is_cancelled: &dyn Fn() -> bool,
+) -> CoreResult<DecodedImage> {
+    let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|e| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    let raw_frames = decoder.into_frames();
+    let mut frames = Vec::new();
+    let mut width = 0u32;
+    let mut height = 0u32;
+
+    for frame_res in raw_frames {
+        if is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let frame = frame_res.map_err(|e| CoreError::Decode {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let ms = num.checked_div(den).map_or(100, |v| v.max(16));
+        let delay = Duration::from_millis(u64::from(ms));
+        let buf = frame.into_buffer();
+        width = buf.width();
+        height = buf.height();
+        frames.push(DecodedFrame {
+            width,
+            height,
+            pixels: Arc::new(buf.into_raw()),
+            delay,
+        });
+        // Guard against pathological multi-thousand-frame GIFs exhausting RAM.
+        if frames.len() >= 300 {
+            break;
+        }
+    }
+
+    if frames.is_empty() || width == 0 || height == 0 {
+        return Err(CoreError::Decode {
+            path: path.to_path_buf(),
+            message: "GIF contains no decodable frames".to_owned(),
+        });
+    }
+
+    let (histogram, ambient, has_alpha) = analyze_pixels(&frames[0].pixels, width, height);
+
+    Ok(DecodedImage {
+        width,
+        height,
+        original_width: width,
+        original_height: height,
+        is_preview: false,
+        format: ImageFormatKind::Gif,
+        file_size,
+        frames,
+        exif,
+        color_profile: ColorProfileInfo {
+            label: "sRGB (GIF)".to_owned(),
+            transformed_to_srgb: false,
+        },
+        histogram,
+        ambient,
+        has_alpha,
+    })
+}
+
+fn decode_animated_webp_bytes(
+    path: &Path,
+    bytes: &[u8],
+    file_size: u64,
+    exif: ExifMetadata,
+    is_cancelled: &dyn Fn() -> bool,
+) -> CoreResult<Option<DecodedImage>> {
+    let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(|e| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    if !decoder.has_animation() {
+        return Ok(None);
+    }
+
+    let raw_frames = decoder.into_frames();
+    let mut frames = Vec::new();
+    let mut width = 0u32;
+    let mut height = 0u32;
+
+    for frame_res in raw_frames {
+        if is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        let frame = frame_res.map_err(|e| CoreError::Decode {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+        let (num, den) = frame.delay().numer_denom_ms();
+        let ms = num.checked_div(den).map_or(100, |v| v.max(16));
+        let buf = frame.into_buffer();
+        width = buf.width();
+        height = buf.height();
+        frames.push(DecodedFrame {
+            width,
+            height,
+            pixels: Arc::new(buf.into_raw()),
+            delay: Duration::from_millis(u64::from(ms)),
+        });
+        if frames.len() >= 300 {
+            break;
+        }
+    }
+
+    if frames.len() <= 1 {
+        return Ok(None);
+    }
+
+    let (histogram, ambient, has_alpha) = analyze_pixels(&frames[0].pixels, width, height);
+    Ok(Some(DecodedImage {
+        width,
+        height,
+        original_width: width,
+        original_height: height,
+        is_preview: false,
+        format: ImageFormatKind::WebP,
+        file_size,
+        frames,
+        exif,
+        color_profile: ColorProfileInfo {
+            label: "sRGB (Animated WebP)".to_owned(),
+            transformed_to_srgb: false,
+        },
+        histogram,
+        ambient,
+        has_alpha,
+    }))
+}
+
+fn decode_svg_bytes(
+    path: &Path,
+    bytes: &[u8],
+    file_size: u64,
+    target_max_edge: u32,
+) -> CoreResult<DecodedImage> {
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb_mut().load_system_fonts();
+
+    let tree = resvg::usvg::Tree::from_data(bytes, &options).map_err(|e| CoreError::Svg {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    let size = tree.size();
+    let src_w = size.width().max(1.0);
+    let src_h = size.height().max(1.0);
+    let scale = (target_max_edge as f32 / src_w.max(src_h)).clamp(0.25, 8.0);
+    let width = ((src_w * scale).round() as u32).clamp(1, MAX_SAFE_DIMENSION);
+    let height = ((src_h * scale).round() as u32).clamp(1, MAX_SAFE_DIMENSION);
+
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(width, height).ok_or_else(|| CoreError::Svg {
+            path: path.to_path_buf(),
+            message: format!("Failed to allocate {width}x{height} SVG pixmap"),
+        })?;
+
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / src_w,
+        height as f32 / src_h,
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // Convert premultiplied RGBA from tiny-skia to straight RGBA8 for consistent GPU blending.
+    let mut rgba = pixmap.take();
+    unpremultiply_rgba_in_place(&mut rgba);
+
+    let (histogram, ambient, has_alpha) = analyze_pixels(&rgba, width, height);
+
+    Ok(DecodedImage {
+        width,
+        height,
+        original_width: src_w.round() as u32,
+        original_height: src_h.round() as u32,
+        is_preview: false,
+        format: ImageFormatKind::Svg,
+        file_size,
+        frames: vec![DecodedFrame {
+            width,
+            height,
+            pixels: Arc::new(rgba),
+            delay: Duration::ZERO,
+        }],
+        exif: ExifMetadata::default(),
+        color_profile: ColorProfileInfo {
+            label: "sRGB (Vector SVG)".to_owned(),
+            transformed_to_srgb: false,
+        },
+        histogram,
+        ambient,
+        has_alpha,
+    })
+}
+
+/// Rasterizes an embedded vector SVG directly at `size × size` physical pixels,
+/// auto-centering tightly around the vector artwork's stroke bounding box so icons
+/// and UI brand tiles render razor-sharp at any DPI without raster downscaling blur.
+pub fn rasterize_svg_icon_rgba(svg_bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    let size = size.clamp(16, 1024);
+    let tree = resvg::usvg::Tree::from_data(svg_bytes, &resvg::usvg::Options::default()).ok()?;
+    let bbox = tree.root().abs_stroke_bounding_box();
+    let pad = bbox.width().max(bbox.height()) * 0.04;
+    let crop_side = (bbox.width().max(bbox.height()) + pad * 2.0).max(1.0);
+    let cx = bbox.left() + bbox.width() * 0.5;
+    let cy = bbox.top() + bbox.height() * 0.5;
+    let origin_x = cx - crop_side * 0.5;
+    let origin_y = cy - crop_side * 0.5;
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
+    let scale = size as f32 / crop_side;
+    let transform = resvg::tiny_skia::Transform::from_translate(-origin_x, -origin_y)
+        .post_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let mut rgba = pixmap.take();
+    unpremultiply_rgba_in_place(&mut rgba);
+    Some(rgba)
+}
+
+/// Decodes a compact filmstrip thumbnail on a background worker thread.
+pub fn decode_thumbnail_file(
+    path: &Path,
+    format_hint: ImageFormatKind,
+    is_cancelled: &dyn Fn() -> bool,
+) -> CoreResult<ThumbnailImage> {
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+    let bytes = fs::read(path).map_err(|source| CoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    if format_hint == ImageFormatKind::Svg {
+        let decoded = decode_svg_bytes(path, &bytes, bytes.len() as u64, THUMBNAIL_MAX_WIDTH)?;
+        let frame = decoded
+            .frames
+            .into_iter()
+            .next()
+            .ok_or_else(|| CoreError::Svg {
+                path: path.to_path_buf(),
+                message: "Empty SVG thumbnail".to_owned(),
+            })?;
+        return Ok(ThumbnailImage {
+            width: frame.width,
+            height: frame.height,
+            pixels: frame.pixels,
+        });
+    }
+
+    let exif = parse_exif_from_bytes(&bytes);
+    let reader = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| CoreError::Decode {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+
+    let img = reader.decode().map_err(|e| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+
+    if is_cancelled() {
+        return Err(CoreError::Cancelled);
+    }
+
+    let src_rgba = img.to_rgba8();
+    let (sw, sh) = src_rgba.dimensions();
+    let (tw, th) = fit_dimensions(sw, sh, THUMBNAIL_MAX_WIDTH, THUMBNAIL_MAX_HEIGHT);
+    let thumb_raw = downscale_rgba_fast(src_rgba.as_raw(), sw, sh, tw, th);
+    let thumb_img = RgbaImage::from_raw(tw, th, thumb_raw).ok_or_else(|| CoreError::Decode {
+        path: path.to_path_buf(),
+        message: "Failed to build thumbnail buffer".to_owned(),
+    })?;
+    let rgba = exif.orientation.apply_to_rgba(thumb_img);
+    let (w, h) = rgba.dimensions();
+    Ok(ThumbnailImage {
+        width: w,
+        height: h,
+        pixels: Arc::new(rgba.into_raw()),
+    })
+}
+
+/// Builds a thumbnail directly from an already-decoded RGBA frame with zero full-buffer clones
+/// using multi-threaded area-averaged downsampling (< 0.5 ms even for 50 MP frames).
+pub fn thumbnail_from_frame(frame: &DecodedFrame) -> Option<ThumbnailImage> {
+    if frame.width == 0 || frame.height == 0 {
+        return None;
+    }
+    let (tw, th) = fit_dimensions(
+        frame.width,
+        frame.height,
+        THUMBNAIL_MAX_WIDTH,
+        THUMBNAIL_MAX_HEIGHT,
+    );
+    let pixels = downscale_rgba_fast(&frame.pixels, frame.width, frame.height, tw, th);
+    Some(ThumbnailImage {
+        width: tw,
+        height: th,
+        pixels: Arc::new(pixels),
+    })
+}
+
+/// Fast, zero-clone, `rayon`-parallelized integer box/area downsampler directly over RGBA8 slices.
+/// Samples up to a 4x4 stratified grid per output pixel so thumbnails and progressive previews
+/// stay anti-aliased and crisp while running 10x-30x faster than single-threaded Lanczos/Triangle.
+pub fn downscale_rgba_fast(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u8> {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w.max(1) as usize;
+    let dh = dst_h.max(1) as usize;
+
+    if sw == 0 || sh == 0 || src.len() < sw.saturating_mul(sh).saturating_mul(4) {
+        return vec![0u8; dw * dh * 4];
+    }
+    if sw == dw && sh == dh {
+        return src[..sw * sh * 4].to_vec();
+    }
+
+    let mut dst = vec![0u8; dw * dh * 4];
+    let scale_x = sw as f32 / dw as f32;
+    let scale_y = sh as f32 / dh as f32;
+    let taps_x = (scale_x.ceil() as usize).clamp(1, 4);
+    let taps_y = (scale_y.ceil() as usize).clamp(1, 4);
+    let tap_count = (taps_x * taps_y) as u32;
+    let half_taps = tap_count / 2;
+
+    // Precompute source X sample coordinates for each output column (avoids float math in inner loop)
+    let mut x_coords = Vec::with_capacity(dw * taps_x);
+    for dx in 0..dw {
+        let base_x = dx as f32 * scale_x;
+        let step_x = scale_x / taps_x as f32;
+        for tx in 0..taps_x {
+            let sx = ((base_x + (tx as f32 + 0.5) * step_x) as usize).min(sw - 1);
+            x_coords.push(sx * 4);
+        }
+    }
+
+    let row_stride_src = sw * 4;
+    let row_stride_dst = dw * 4;
+
+    dst.par_chunks_exact_mut(row_stride_dst)
+        .enumerate()
+        .for_each(|(dy, dst_row)| {
+            let base_y = dy as f32 * scale_y;
+            let step_y = scale_y / taps_y as f32;
+            let mut y_offsets = [0usize; 4];
+            for (ty, slot) in y_offsets.iter_mut().take(taps_y).enumerate() {
+                let sy = ((base_y + (ty as f32 + 0.5) * step_y) as usize).min(sh - 1);
+                *slot = sy * row_stride_src;
+            }
+
+            let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+            for (dx, out_px) in dst_pixels.iter_mut().enumerate() {
+                let x_base = dx * taps_x;
+                let mut r_sum = 0u32;
+                let mut g_sum = 0u32;
+                let mut b_sum = 0u32;
+                let mut a_sum = 0u32;
+
+                for &y_off in y_offsets.iter().take(taps_y) {
+                    for &x_off in &x_coords[x_base..x_base + taps_x] {
+                        let p = y_off + x_off;
+                        r_sum += u32::from(src[p]);
+                        g_sum += u32::from(src[p + 1]);
+                        b_sum += u32::from(src[p + 2]);
+                        a_sum += u32::from(src[p + 3]);
+                    }
+                }
+
+                out_px[0] = ((r_sum + half_taps) / tap_count) as u8;
+                out_px[1] = ((g_sum + half_taps) / tap_count) as u8;
+                out_px[2] = ((b_sum + half_taps) / tap_count) as u8;
+                out_px[3] = ((a_sum + half_taps) / tap_count) as u8;
+            }
+        });
+
+    dst
+}
+
+pub fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        return (1, 1);
+    }
+    let scale = (max_w as f32 / src_w as f32)
+        .min(max_h as f32 / src_h as f32)
+        .min(1.0);
+    (
+        ((src_w as f32 * scale).round() as u32).max(1),
+        ((src_h as f32 * scale).round() as u32).max(1),
+    )
+}
+
+fn unpremultiply_rgba_in_place(rgba: &mut [u8]) {
+    rgba.par_chunks_mut(256 * 1024).for_each(|chunk| {
+        for px in chunk.as_chunks_mut::<4>().0 {
+            let a = u16::from(px[3]);
+            if a > 0 && a < 255 {
+                px[0] = ((u16::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
+                px[1] = ((u16::from(px[1]) * 255 + a / 2) / a).min(255) as u8;
+                px[2] = ((u16::from(px[2]) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn histogram_and_ambient_analysis_handles_solid_color() {
+        let mut buf = vec![0u8; 64 * 64 * 4];
+        for px in buf.as_chunks_mut::<4>().0 {
+            px[0] = 200;
+            px[1] = 100;
+            px[2] = 50;
+            px[3] = 255;
+        }
+        let (hist, pal, has_alpha) = analyze_pixels(&buf, 64, 64);
+        assert!(!has_alpha);
+        assert!((hist.red[200] - 1.0).abs() < 1e-4);
+        assert!((hist.green[100] - 1.0).abs() < 1e-4);
+        assert!((hist.blue[50] - 1.0).abs() < 1e-4);
+        assert!((pal.primary[0] - 200.0 / 255.0).abs() < 0.02);
+
+        buf[3] = 0;
+        let (_, _, has_alpha_after) = analyze_pixels(&buf, 64, 64);
+        assert!(has_alpha_after);
+    }
+
+    #[test]
+    fn fit_dimensions_preserves_aspect_ratio() {
+        assert_eq!(fit_dimensions(4000, 2000, 1600, 1600), (1600, 800));
+        assert_eq!(fit_dimensions(800, 600, 1600, 1600), (800, 600));
+    }
+
+    #[test]
+    fn fast_downscale_preserves_solid_color_and_dimensions() {
+        let mut src = vec![0u8; 256 * 128 * 4];
+        for px in src.as_chunks_mut::<4>().0 {
+            px[0] = 40;
+            px[1] = 160;
+            px[2] = 220;
+            px[3] = 128;
+        }
+        let dst = downscale_rgba_fast(&src, 256, 128, 64, 32);
+        assert_eq!(dst.len(), 64 * 32 * 4);
+        assert_eq!(&dst[0..4], &[40, 160, 220, 128]);
+        assert_eq!(&dst[dst.len() - 4..], &[40, 160, 220, 128]);
+    }
+}

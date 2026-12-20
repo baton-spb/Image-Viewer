@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **Image-Viewer** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-20
+
+### Added
+- **Native Windows GPU Renderer (`wgpu` / DirectX 12 with Vulkan fallback):**
+  - Triple-buffered `Mailbox` low-latency presentation (`desired_maximum_frame_latency = 1`) for smooth window dragging and full monitor refresh rate interaction.
+  - WGSL resampling filters: Pixel (Nearest), Fast (Bilinear), Smooth (Catmull-Rom Bicubic), and Sharp (Separable Lanczos3) with automatic GPU mipmaps and tiled uploads.
+  - Demand-driven event loop with microsecond worker wakeups and ~0% idle CPU/GPU usage.
+- **High-Speed Multi-Threaded Core (`viewer-core`):**
+  - Zero-allocation natural folder scanner and multi-format decoder (`PNG`, `JPEG`, `WebP`, animated `GIF`/`WebP`, `SVG`, `BMP`, `TIFF`, `ICO`, optional `AVIF`).
+  - Parallel EXIF orientation (`1..=8`), parallel ICC-to-sRGB color conversion (`qcms`), zero-clone parallel downsampling for progressive previews and thumbnails, and three-tier L1/L2/L3 caching with strict RAM/VRAM limits.
+- **Minimalistic Neo Glass UI (`viewer-app`):**
+  - Clean Welcome Home screen with vector SVG logo and adaptive Dark Glass / Light Frosted / Auto Windows themes.
+  - 5-language localization: Auto, Русский, English, Deutsch, Español, Français.
+  - Interactive on-canvas mouse Crop & Export tool (`E`) with aspect-ratio presets, live pixel readout, Copy Cropped, and Save As (`PNG`/`JPG`/`WebP`).
+  - Transparent PNG/SVG/WebP backdrop studio: floating clean canvas default, quick bottom-left swatch bar (Clean, Subtle Grid, Light, Dark, Gray), configurable grid size, and subtle canvas outline toggle (`T`).
+  - Toggleable Inspector with EXIF metadata and live RGB/Luminance histogram (`I`), smooth auto-hide filmstrip (`B`), Settings modal (`S`), and Hotkeys overlay (`?`/`F1`).
+- **Windows Integration (`viewer-win32`):**
+  - Drag-and-drop, CLI arguments, safe Recycle Bin deletion, Reveal in Explorer, Rename, Clipboard copy, and per-user HKCU file associations (`--register-assoc` / `--unregister-assoc` / `--print-reg-script`).

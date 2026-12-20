@@ -1,0 +1,19 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+
+# Machine-local Cargo overrides (e.g. local linker paths)
+/.cargo/config.toml
+
+# Temporary QA screenshots and generated Windows registry scripts
+/shots/
+/*.reg
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+/.vscode/
+/.idea/
+*.swp
+*.swo

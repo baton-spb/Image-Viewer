@@ -1,0 +1,49 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Image-Viewer"
+    Manufacturer="baton-spb"
+    Version="$(var.Version)"
+    UpgradeCode="94F2A11C-6D81-4890-B9B5-1C3E807D4F22"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Image-Viewer is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Image-Viewer" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppStartMenuFolder" Name="Image-Viewer" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="3A18F0B4-71E2-4B7A-9B12-4A9510D821C1">
+        <File Id="ImageViewerExe" Source="$(var.ExePath)" KeyPath="yes" />
+      </Component>
+      <Component Id="DocsFiles" Guid="B74C2201-9E15-4D12-8C24-7F39A6C410E2">
+        <File Id="ReadmeMd" Source="$(var.RepoRoot)\README.md" KeyPath="yes" />
+        <File Id="LicenseFile" Source="$(var.RepoRoot)\LICENSE" />
+        <File Id="ChangelogMd" Source="$(var.RepoRoot)\CHANGELOG.md" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcut" Directory="AppStartMenuFolder" Guid="E1C6A893-3B44-456F-95F0-8B29F4C10D55">
+      <Shortcut
+        Id="ApplicationStartMenuShortcut"
+        Name="Image-Viewer"
+        Description="High-performance native Windows Image Viewer"
+        Target="[INSTALLFOLDER]Image-Viewer.exe"
+        WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="CleanStartMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\baton-spb\Image-Viewer" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="MainFeature" Title="Image-Viewer" Level="1">
+      <ComponentGroupRef Id="ProductFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

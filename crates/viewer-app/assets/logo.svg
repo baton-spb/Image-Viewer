@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <style>
+      .outer-frame {
+        fill: none;
+        stroke: #1B3B54;
+        stroke-width: 22;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .corner-bracket {
+        fill: none;
+        stroke: #1B3B54;
+        stroke-width: 15;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .mountain-stroke {
+        fill: none;
+        stroke: #1B3B54;
+        stroke-width: 18;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .mountain-fill {
+        fill: #318E97;
+      }
+      .sun-fill {
+        fill: #F0A33B;
+      }
+    </style>
+  </defs>
+
+  
+  <rect x="104" y="104" width="304" height="304" rx="64" class="outer-frame" />
+
+  
+  
+  <path d="M 175 142 H 154 A 12 12 0 0 0 142 154 V 175" class="corner-bracket" />
+  
+  <path d="M 337 142 H 358 A 12 12 0 0 1 370 154 V 175" class="corner-bracket" />
+  
+  <path d="M 142 337 V 358 A 12 12 0 0 0 154 370 H 175" class="corner-bracket" />
+  
+  <path d="M 370 337 V 358 A 12 12 0 0 1 358 370 H 337" class="corner-bracket" />
+
+  
+  <circle cx="276" cy="216" r="23" class="sun-fill" />
+
+  
+  <g>
+    
+    <path d="M 152 345 L 214 235 L 278 295 L 322 245 L 360 345 Z" class="mountain-fill" />
+    
+    
+    <path d="M 152 345 L 214 235 L 278 295 L 322 245 L 360 345" class="mountain-stroke" />
+    
+    
+    <path d="M 152 345 H 360" class="mountain-stroke" />
+  </g>
+</svg>

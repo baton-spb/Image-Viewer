@@ -1,0 +1,77 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/viewer-core",
+    "crates/viewer-render",
+    "crates/viewer-win32",
+    "crates/viewer-app",
+]
+default-members = ["crates/viewer-app"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "High-performance native Windows Image Viewer in Rust with DX12/Vulkan GPU acceleration and Neo Glass UI"
+repository = "https://github.com/baton-spb/Image-Viewer"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+
+[workspace.dependencies]
+anyhow = "1.0"
+arboard = { version = "3.4", default-features = false, features = ["image-data"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+clap = { version = "4.5", features = ["derive"] }
+crossbeam-channel = "0.5"
+dirs = "6.0"
+egui = "0.31.1"
+egui-wgpu = "0.31.1"
+egui-winit = { version = "0.31.1", default-features = false, features = ["clipboard", "links"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico", "rayon"] }
+kamadak-exif = "0.6"
+log = "0.4"
+env_logger = "0.11"
+pollster = "0.4"
+qcms = "0.3"
+raw-window-handle = "0.6"
+rayon = "1.10"
+resvg = "0.45.1"
+rfd = "0.15"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+toml = "0.8"
+wgpu = "24.0.1"
+winit = "0.30.9"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Globalization",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+viewer-core = { path = "crates/viewer-core" }
+viewer-render = { path = "crates/viewer-render" }
+viewer-win32 = { path = "crates/viewer-win32" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
