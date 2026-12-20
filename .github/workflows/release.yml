@@ -248,10 +248,12 @@ jobs:
                    "$DEB_DIR/usr/share/icons/hicolor/scalable/apps" \
                    "$DEB_DIR/usr/share/doc/image-viewer"
 
+          APP_ID="io.github.baton_spb.ImageViewer"
+
           cp "$BIN" "$DEB_DIR/usr/bin/Image-Viewer"
           chmod 755 "$DEB_DIR/usr/bin/Image-Viewer"
-          cp packaging/linux/image-viewer.desktop "$DEB_DIR/usr/share/applications/image-viewer.desktop"
-          cp packaging/linux/image-viewer.appdata.xml "$DEB_DIR/usr/share/metainfo/image-viewer.appdata.xml"
+          cp packaging/linux/image-viewer.desktop "$DEB_DIR/usr/share/applications/${APP_ID}.desktop"
+          cp "packaging/linux/${APP_ID}.metainfo.xml" "$DEB_DIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
           cp crates/viewer-app/assets/logo.svg "$DEB_DIR/usr/share/icons/hicolor/scalable/apps/image-viewer.svg"
           cp README.md LICENSE CHANGELOG.md "$DEB_DIR/usr/share/doc/image-viewer/"
 
@@ -274,11 +276,15 @@ jobs:
           # 3) Portable .AppImage
           APPDIR="dist/Image-Viewer.AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/metainfo" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          mkdir -p "$APPDIR/usr/bin" \
+                   "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/metainfo" \
+                   "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           cp "$BIN" "$APPDIR/usr/bin/Image-Viewer"
           chmod +x "$APPDIR/usr/bin/Image-Viewer"
-          cp packaging/linux/image-viewer.desktop "$APPDIR/image-viewer.desktop"
-          cp packaging/linux/image-viewer.appdata.xml "$APPDIR/usr/share/metainfo/image-viewer.appdata.xml"
+          cp packaging/linux/image-viewer.desktop "$APPDIR/${APP_ID}.desktop"
+          cp packaging/linux/image-viewer.desktop "$APPDIR/usr/share/applications/${APP_ID}.desktop"
+          cp "packaging/linux/${APP_ID}.metainfo.xml" "$APPDIR/usr/share/metainfo/${APP_ID}.metainfo.xml"
           rsvg-convert -w 256 -h 256 crates/viewer-app/assets/logo.svg -o "$APPDIR/image-viewer.png"
           cp "$APPDIR/image-viewer.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/image-viewer.png"
           cp packaging/linux/AppRun "$APPDIR/AppRun"

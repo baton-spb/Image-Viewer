@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.baton_spb.image_viewer</id>
+  <id>io.github.baton_spb.ImageViewer</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Image-Viewer</name>
@@ -8,14 +8,14 @@
   <description>
     <p>
       Image-Viewer is a high-performance native image viewer written in Rust with
-      DirectX 12 / Vulkan / Metal GPU rendering, multi-threaded decoding, interactive
-      on-canvas crop, transparent PNG/SVG studio backdrops, and a minimalistic Neo Glass UI.
+      DirectX 12, Vulkan, and Metal GPU rendering, multi-threaded decoding, interactive
+      on-canvas crop, transparent PNG and SVG studio backdrops, and a minimalistic Neo Glass UI.
     </p>
   </description>
-  <launchable type="desktop-id">image-viewer.desktop</launchable>
+  <launchable type="desktop-id">io.github.baton_spb.ImageViewer.desktop</launchable>
   <url type="homepage">https://github.com/baton-spb/Image-Viewer</url>
   <url type="bugtracker">https://github.com/baton-spb/Image-Viewer/issues</url>
-  <developer id="com.baton_spb">
+  <developer id="io.github.baton_spb">
     <name>baton-spb</name>
   </developer>
   <provides>
