@@ -162,10 +162,13 @@ pub fn generate_registration_reg_script(exe_path: &Path) -> String {
     let escaped = exe_path.display().to_string().replace('\\', "\\\\");
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
     out.push_str(&format!(
-        "[HKEY_CURRENT_USER\\Software\\Classes\\{PROG_ID}]\r\n@=\"Image-Viewer Image\"\r\n\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Classes\\{PROG_ID}]\r\n@=\"Image-Viewer\"\r\n\"FriendlyTypeName\"=\"Image-Viewer\"\r\n\r\n"
     ));
     out.push_str(&format!(
         "[HKEY_CURRENT_USER\\Software\\Classes\\{PROG_ID}\\shell\\open\\command]\r\n@=\"\\\"{escaped}\\\" \\\"%1\\\"\"\r\n\r\n"
+    ));
+    out.push_str(&format!(
+        "[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\{APP_EXE_NAME}]\r\n\"FriendlyAppName\"=\"Image-Viewer\"\r\n\r\n"
     ));
     for ext in ASSOCIATED_EXTENSIONS {
         out.push_str(&format!(
