@@ -20,12 +20,12 @@ jobs:
           - name: Windows x64
             os: windows-latest
           - name: macOS arm64
-            os: macos-14
+            os: macos-latest
           - name: Linux x64
             os: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GUI dependencies
         if: runner.os == 'Linux'

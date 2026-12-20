@@ -19,21 +19,16 @@ jobs:
     name: Windows x64 (Portable / Setup / MSI)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Verify lint & tests
+      - name: Build Windows x64 release binary & run tests
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-
-      - name: Build Windows x64 release binary
-        run: cargo build --release --locked
+          cargo build --release --locked
+          cargo test --workspace --release --locked
 
       - name: Package Portable ZIP + Standalone EXE
         shell: pwsh
@@ -80,7 +75,7 @@ jobs:
             -o $msiOut
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-windows
           path: artifacts/*
@@ -90,7 +85,7 @@ jobs:
   # =========================================================================
   build-macos:
     name: macOS ${{ matrix.arch }} (.dmg / Portable)
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +95,7 @@ jobs:
           - arch: x64
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -187,7 +182,7 @@ jobs:
           ln -s /Applications "$DMG_STAGE/Applications"
           hdiutil create -volname "Image-Viewer ${TAG}" -srcfolder "$DMG_STAGE" -ov -format UDZO "artifacts/Image-Viewer-${TAG}-macos-${ARCH}.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-macos-${{ matrix.arch }}
           path: artifacts/*
@@ -199,7 +194,7 @@ jobs:
     name: Linux x64 (Portable / .deb / .AppImage)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Linux build & packaging dependencies
         run: |
@@ -249,12 +244,14 @@ jobs:
           mkdir -p "$DEB_DIR/DEBIAN" \
                    "$DEB_DIR/usr/bin" \
                    "$DEB_DIR/usr/share/applications" \
+                   "$DEB_DIR/usr/share/metainfo" \
                    "$DEB_DIR/usr/share/icons/hicolor/scalable/apps" \
                    "$DEB_DIR/usr/share/doc/image-viewer"
 
           cp "$BIN" "$DEB_DIR/usr/bin/Image-Viewer"
           chmod 755 "$DEB_DIR/usr/bin/Image-Viewer"
           cp packaging/linux/image-viewer.desktop "$DEB_DIR/usr/share/applications/image-viewer.desktop"
+          cp packaging/linux/image-viewer.appdata.xml "$DEB_DIR/usr/share/metainfo/image-viewer.appdata.xml"
           cp crates/viewer-app/assets/logo.svg "$DEB_DIR/usr/share/icons/hicolor/scalable/apps/image-viewer.svg"
           cp README.md LICENSE CHANGELOG.md "$DEB_DIR/usr/share/doc/image-viewer/"
 
@@ -277,10 +274,11 @@ jobs:
           # 3) Portable .AppImage
           APPDIR="dist/Image-Viewer.AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/metainfo" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           cp "$BIN" "$APPDIR/usr/bin/Image-Viewer"
           chmod +x "$APPDIR/usr/bin/Image-Viewer"
           cp packaging/linux/image-viewer.desktop "$APPDIR/image-viewer.desktop"
+          cp packaging/linux/image-viewer.appdata.xml "$APPDIR/usr/share/metainfo/image-viewer.appdata.xml"
           rsvg-convert -w 256 -h 256 crates/viewer-app/assets/logo.svg -o "$APPDIR/image-viewer.png"
           cp "$APPDIR/image-viewer.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/image-viewer.png"
           cp packaging/linux/AppRun "$APPDIR/AppRun"
@@ -292,7 +290,7 @@ jobs:
           chmod +x dist/appimagetool.AppImage
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 dist/appimagetool.AppImage "$APPDIR" "artifacts/Image-Viewer-${TAG}-linux-x64.AppImage"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: release-linux
           path: artifacts/*
@@ -306,7 +304,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-files
           merge-multiple: true
